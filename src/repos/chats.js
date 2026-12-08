@@ -1,0 +1,71 @@
+// The only module that writes to `chats`. SQLite and the in-memory Map change together.
+import { getDb } from '../db.js'
+import * as settings from '../settings.js'
+import { nowSec } from '../util/time.js'
+
+const cache = new Map()
+
+export function loadChats() {
+  cache.clear()
+  for (const row of getDb().prepare('SELECT * FROM chats').all()) cache.set(row.chat_id, row)
+}
+
+export const getChat = (chatId) => (chatId ? cache.get(chatId) : undefined)
+
+export const isEnabled = (chatId) => !!getChat(chatId)?.enabled
+
+export function listChats() {
+  return [...cache.values()].sort((a, b) => b.enabled - a.enabled || (a.name || a.chat_id).localeCompare(b.name || b.chat_id))
+}
+
+/** Insert a chat we just learned about (always disabled), or refresh its name. Never touches `enabled`. */
+export function upsertChat(chatId, { name, isGroup, forceName = false } = {}) {
+  const existing = cache.get(chatId)
+  const now = nowSec()
+  if (!existing) {
+    getDb()
+      .prepare('INSERT OR IGNORE INTO chats (chat_id, name, is_group, enabled, mode, daily_cap, created_at, updated_at) VALUES (?, ?, ?, 0, \'owner\', ?, ?, ?)')
+      .run(chatId, name || null, isGroup ? 1 : 0, settings.get('DEFAULT_CHAT_DAILY_CAP'), now, now)
+  } else if (name && (forceName || !existing.name) && name !== existing.name) {
+    getDb().prepare('UPDATE chats SET name = ?, updated_at = ? WHERE chat_id = ?').run(name, now, chatId)
+  } else {
+    return existing
+  }
+  const row = getDb().prepare('SELECT * FROM chats WHERE chat_id = ?').get(chatId)
+  cache.set(chatId, row)
+  return row
+}
+
+/** Change enabled / mode / daily_cap. Returns the updated row or an error string. */
+export function updateChat(chatId, patch) {
+  const row = cache.get(chatId)
+  if (!row) return 'Unknown chat'
+  const next = { ...row }
+  if (patch.enabled !== undefined) next.enabled = patch.enabled ? 1 : 0
+  if (patch.mode !== undefined) {
+    if (!['owner', 'all'].includes(patch.mode)) return 'mode must be owner or all'
+    next.mode = patch.mode
+  }
+  if (patch.daily_cap !== undefined) {
+    const cap = Number(patch.daily_cap)
+    if (!Number.isInteger(cap) || cap < 0) return 'daily_cap must be a whole number ≥ 0'
+    next.daily_cap = cap
+  }
+  if (patch.name !== undefined) next.name = String(patch.name).slice(0, 200) || null
+  next.updated_at = nowSec()
+  getDb()
+    .prepare('UPDATE chats SET enabled = ?, mode = ?, daily_cap = ?, name = ?, updated_at = ? WHERE chat_id = ?')
+    .run(next.enabled, next.mode, next.daily_cap, next.name, next.updated_at, chatId)
+  cache.set(chatId, next)
+  return next
+}
+
+/** First boot only: enable SEED_CHAT_IDS in owner mode. */
+export function seedChats(ids) {
+  if (settings.getInternal('_seeded')) return
+  for (const id of ids) {
+    upsertChat(id, {})
+    updateChat(id, { enabled: true, mode: 'owner' })
+  }
+  settings.setInternal('_seeded', '1')
+}

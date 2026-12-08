@@ -1,0 +1,504 @@
+// AWIC dashboard: vanilla JS, no build step.
+const $ = (s, el = document) => el.querySelector(s)
+const $$ = (s, el = document) => [...el.querySelectorAll(s)]
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const enc = encodeURIComponent
+const MB = 1024 * 1024
+const fmtMB = (b) => (b >= 1024 * MB ? `${(b / 1024 / MB).toFixed(2)} GB` : `${(b / MB).toFixed(0)} MB`)
+const fmtTime = (sec) => (sec ? new Date(sec * 1000).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) : '—')
+const fmtIso = (iso) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+let state = { tab: 'dashboard', chats: [], status: null, settings: null, schedKind: 'prompt' }
+let pollTimer = null
+
+// ---------- api ----------
+async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  if (res.status === 401 && path !== '/login') {
+    showLogin()
+    throw new Error('Please log in')
+  }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  return data
+}
+
+function toast(msg, err = false) {
+  const t = document.createElement('div')
+  t.className = `toast${err ? ' err' : ''}`
+  t.textContent = msg
+  $('#toasts').append(t)
+  setTimeout(() => t.remove(), err ? 6000 : 3000)
+}
+
+async function busy(btn, fn) {
+  const label = btn?.innerHTML
+  if (btn) { btn.disabled = true; btn.innerHTML = '…' }
+  try { return await fn() } catch (e) { toast(e.message, true) } finally { if (btn) { btn.disabled = false; btn.innerHTML = label } }
+}
+
+function modal(title, html) {
+  $('#modal-title').textContent = title
+  $('#modal-body').innerHTML = html
+  $('#modal').classList.remove('hidden')
+}
+$('#modal-close').onclick = () => $('#modal').classList.add('hidden')
+$('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.add('hidden') }
+
+// ---------- auth ----------
+function showLogin() {
+  clearInterval(pollTimer)
+  $('#app').classList.add('hidden')
+  $('#login').classList.remove('hidden')
+  $('#password').focus()
+}
+async function showApp() {
+  $('#login').classList.add('hidden')
+  $('#app').classList.remove('hidden')
+  await loadChats().catch(() => {})
+  switchTab(location.hash.slice(1) || 'dashboard')
+  clearInterval(pollTimer)
+  pollTimer = setInterval(refreshStatus, 4000)
+}
+$('#login-form').onsubmit = async (e) => {
+  e.preventDefault()
+  $('#login-error').textContent = ''
+  try {
+    await api('/login', { method: 'POST', body: { password: $('#password').value } })
+    $('#password').value = ''
+    showApp()
+  } catch (err) {
+    $('#login-error').textContent = err.message
+  }
+}
+$('#logout').onclick = async () => { await api('/logout', { method: 'POST', body: {} }).catch(() => {}); showLogin() }
+
+// ---------- tabs ----------
+function switchTab(tab) {
+  if (!$(`#tab-${tab}`)) tab = 'dashboard'
+  state.tab = tab
+  location.hash = tab
+  $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab))
+  $$('.tab').forEach((s) => s.classList.toggle('hidden', s.id !== `tab-${tab}`))
+  ;({ dashboard: renderDashboard, chats: renderChats, schedules: renderSchedules, playground: renderPlayground, settings: renderSettings })[tab]()
+}
+$$('#tabs button').forEach((b) => (b.onclick = () => switchTab(b.dataset.tab)))
+
+// ---------- status / dashboard ----------
+const WA_LABEL = {
+  connected: ['ok', 'WhatsApp connected'], qr: ['warn', 'Waiting for QR scan'], starting: ['warn', 'Starting'],
+  connecting: ['warn', 'Connecting'], reconnecting: ['warn', 'Reconnecting'], logged_out: ['bad', 'Logged out'],
+  replaced: ['bad', 'Replaced by another instance'], stopped: ['bad', 'Stopped'],
+}
+
+async function refreshStatus() {
+  try {
+    state.status = await api('/api/status')
+  } catch { return }
+  const [cls, label] = WA_LABEL[state.status.whatsapp] || ['', state.status.whatsapp]
+  const pill = $('#wa-pill')
+  pill.className = `pill ${cls}`
+  pill.textContent = label
+  if (state.tab === 'dashboard') paintDashboard()
+}
+
+function bar(used, total, label) {
+  const pct = total ? Math.min(100, (used / total) * 100) : 0
+  const cls = pct > 85 ? 'bad' : pct > 65 ? 'warn' : ''
+  return `<div class="bar-label"><span>${label}</span><span>${fmtMB(used)} / ${fmtMB(total)} · ${pct.toFixed(0)}%</span></div><div class="bar ${cls}"><div style="width:${pct}%"></div></div>`
+}
+
+function paintDashboard() {
+  const s = state.status
+  if (!s) return
+  const [cls, label] = WA_LABEL[s.whatsapp] || ['', s.whatsapp]
+  $('#wa-card').innerHTML = `
+    <h3>WhatsApp</h3>
+    <span class="pill ${cls}">${esc(label)}</span>
+    ${s.qr ? `<div class="qr"><img src="${s.qr}" alt="QR" /><div class="muted small">WhatsApp → Settings → Linked devices → Link a device</div></div>` : ''}
+    ${s.me ? `<div class="kv"><span>Number</span><span class="mono">${esc(s.me.id || '—')}</span><span>LID</span><span class="mono">${esc(s.me.lid || '—')}</span><span>Name</span><span>${esc(s.me.name || '—')}</span></div>` : ''}
+    ${s.lastError && s.whatsapp !== 'connected' ? `<p class="muted small">Last error: ${esc(s.lastError)}</p>` : ''}
+    <div class="row" style="margin-top:14px">
+      <button class="btn small" id="wa-reconnect">↻ Reconnect</button>
+      <button class="btn small danger" id="wa-relink">Unlink & re-pair</button>
+    </div>`
+  $('#wa-reconnect').onclick = (e) => busy(e.target, async () => { await api('/api/whatsapp/reconnect', { method: 'POST', body: {} }); toast('Reconnecting…') })
+  $('#wa-relink').onclick = (e) => {
+    if (!confirm('Log this bot out of WhatsApp and delete its login? You will need to scan a new QR.')) return
+    busy(e.target, async () => { await api('/api/whatsapp/relink', { method: 'POST', body: {} }); toast('Unlinked. A new QR will appear here.') })
+  }
+
+  const cap = s.today.globalCap
+  const by = Object.fromEntries(s.today.byStatus.map((r) => [r.status, r.n]))
+  $('#ai-card').innerHTML = `
+    <h3>AI today</h3>
+    <div class="kpi">${s.today.ok} <small>/ ${cap} calls</small></div>
+    <div class="bar ${s.today.ok / cap > 0.85 ? 'bad' : ''}"><div style="width:${Math.min(100, (s.today.ok / cap) * 100)}%"></div></div>
+    <div class="kv">
+      <span>Model</span><span class="mono">${esc(s.model)}</span>
+      <span>API key</span><span>${s.aiReady ? '<span class="badge green">set</span>' : '<span class="badge red">missing: add it in Settings</span>'}</span>
+      <span>LangSmith</span><span>${s.tracing ? '<span class="badge green">tracing on</span>' : '<span class="badge">off</span>'}</span>
+      <span>Images</span><span><span class="badge ${s.imageProvider === 'off' ? '' : 'blue'}">${esc(s.imageProvider)}</span></span>
+      <span>Other</span><span class="small muted">${Object.entries(by).filter(([k]) => k !== 'ok').map(([k, n]) => `${k}: ${n}`).join(' · ') || 'no errors'}</span>
+    </div>`
+
+  const r = s.resources
+  $('#res-card').innerHTML = `
+    <h3>Resources <span class="muted small">(guarded)</span></h3>
+    ${bar(r.dataBytes, r.dataBudgetBytes, 'data/ storage')}
+    ${bar(r.rssBytes, r.memLimitBytes, 'Memory (RSS)')}
+    ${r.disk ? bar(r.disk.used, r.disk.total * 0.5, 'VM disk (vs 50% limit)') : '<p class="muted small">Whole-disk guard runs on the VM only.</p>'}
+    <p class="muted small">Up ${Math.floor(s.uptimeSec / 3600)}h ${Math.floor((s.uptimeSec % 3600) / 60)}m</p>`
+
+  $('#events').innerHTML = s.events.length
+    ? s.events.map((e) => `<div class="item"><span class="badge ${e.kind === 'cleanup' ? 'amber' : 'red'}">${esc(e.kind)}</span> ${esc(e.text)}<div class="meta">${fmtTime(e.ts)}</div></div>`).join('')
+    : '<div class="empty">Nothing yet. Cleanups and memory events show up here and in your self-chat.</div>'
+}
+
+async function renderDashboard() {
+  await refreshStatus()
+  try {
+    const u = await api('/api/usage')
+    $('#recent-calls').innerHTML = u.recent.length
+      ? u.recent.slice(0, 8).map((c) => `<div class="item"><span class="badge ${c.status === 'ok' ? 'green' : 'red'}">${esc(c.status)}</span> <b>${esc(c.chat_name)}</b> · ${esc(c.source)}${c.kind === 'image' ? ' · 🖼' : ''}<div class="meta">${fmtTime(c.ts)}${c.input_tokens != null ? ` · ${c.input_tokens}→${c.output_tokens} tokens` : ''}${c.error ? ` · ${esc(c.error.slice(0, 120))}` : ''}</div></div>`).join('')
+      : '<div class="empty">No AI calls yet.</div>'
+    $('#usage-table').innerHTML = u.days.length
+      ? `<table><tr><th>Day</th><th>Chat</th><th>Calls</th><th>OK</th><th>Tokens in / out</th></tr>${u.days.map((d) => `<tr><td>${d.day}</td><td>${esc(d.chat_name)}</td><td>${d.calls}</td><td>${d.ok}</td><td>${d.input_tokens} / ${d.output_tokens}</td></tr>`).join('')}</table>`
+      : '<div class="empty">No usage in the last 7 days.</div>'
+  } catch { /* shown via toast elsewhere */ }
+}
+
+// ---------- chats ----------
+async function loadChats() {
+  state.chats = await api('/api/chats')
+  return state.chats
+}
+const chatLabel = (c) => c.name || c.chat_id
+function chatOptions(sel, { includeNone = false, onlyEnabled = false, selected = '' } = {}) {
+  const list = state.chats.filter((c) => !onlyEnabled || c.enabled)
+  sel.innerHTML = (includeNone ? '<option value="">— No chat (just test the AI) —</option>' : '') +
+    list.map((c) => `<option value="${esc(c.chat_id)}" ${c.chat_id === selected ? 'selected' : ''}>${c.enabled ? '🟢' : '⚪'} ${esc(chatLabel(c))}</option>`).join('')
+}
+
+async function renderChats() {
+  await loadChats().catch((e) => toast(e.message, true))
+  paintChats()
+}
+function paintChats() {
+  const q = $('#chat-search').value.toLowerCase()
+  const only = $('#only-enabled').checked
+  const list = state.chats.filter((c) => (!only || c.enabled) && (!q || `${c.name} ${c.chat_id}`.toLowerCase().includes(q)))
+  $('#chat-list').innerHTML = list.length
+    ? list.map((c) => `
+      <div class="chat ${c.enabled ? 'on' : ''}" data-id="${esc(c.chat_id)}">
+        <label class="toggle" title="Enable / disable"><input type="checkbox" class="en" ${c.enabled ? 'checked' : ''} /><span></span></label>
+        <div style="min-width:0">
+          <div class="name">${c.is_self ? '⭐ ' : ''}${esc(chatLabel(c))} ${c.is_group ? '<span class="badge blue">group</span>' : '<span class="badge">direct</span>'}</div>
+          <div class="id">${esc(c.chat_id)} · ${c.messages} stored</div>
+        </div>
+        <div class="controls">
+          <select class="mode" title="Who can trigger the bot">
+            <option value="owner" ${c.mode === 'owner' ? 'selected' : ''}>Owner only</option>
+            <option value="all" ${c.mode === 'all' ? 'selected' : ''}>Everyone</option>
+          </select>
+          <input class="cap" type="number" min="0" value="${c.daily_cap}" title="Daily AI cap" />
+          <button class="btn small view">Messages</button>
+          <button class="btn small send">Send</button>
+          <button class="btn small danger purge">Purge</button>
+        </div>
+      </div>`).join('')
+    : `<div class="empty">${state.chats.length ? 'No chats match.' : 'No chats yet. Connect WhatsApp, then press "Sync groups" or send any message.'}</div>`
+
+  for (const row of $$('.chat')) {
+    const id = row.dataset.id
+    const patch = async (body) => {
+      try {
+        const updated = await api(`/api/chats/${enc(id)}`, { method: 'PATCH', body })
+        Object.assign(state.chats.find((c) => c.chat_id === id), updated)
+        row.classList.toggle('on', !!updated.enabled)
+        toast('Saved')
+      } catch (e) { toast(e.message, true) }
+    }
+    $('.en', row).onchange = (e) => patch({ enabled: e.target.checked })
+    $('.mode', row).onchange = (e) => patch({ mode: e.target.value })
+    $('.cap', row).onchange = (e) => patch({ daily_cap: Number(e.target.value) })
+    $('.purge', row).onclick = async () => {
+      if (!confirm(`Delete all stored messages and photos for "${chatLabel(state.chats.find((c) => c.chat_id === id))}"?`)) return
+      try {
+        const r = await api(`/api/chats/${enc(id)}/purge`, { method: 'POST', body: {} })
+        toast(`Purged ${r.deleted} messages, ${r.files} files`)
+        renderChats()
+      } catch (e) { toast(e.message, true) }
+    }
+    $('.view', row).onclick = () => viewMessages(id)
+    $('.send', row).onclick = () => sendPlain(id)
+  }
+}
+$('#chat-search').oninput = paintChats
+$('#only-enabled').onchange = paintChats
+$('#sync-groups').onclick = (e) => busy(e.target, async () => { const r = await api('/api/chats/sync', { method: 'POST', body: {} }); toast(`Synced ${r.groups} groups`); await renderChats() })
+$('#join-form').onsubmit = (e) => {
+  e.preventDefault()
+  busy($('button', e.target), async () => {
+    const c = await api('/api/groups/join', { method: 'POST', body: { link: $('#join-link').value } })
+    toast(`Joined ${c.name || c.chat_id}. It's disabled until you turn it on.`)
+    $('#join-link').value = ''
+    await renderChats()
+  })
+}
+
+async function viewMessages(id) {
+  const c = state.chats.find((x) => x.chat_id === id)
+  modal(chatLabel(c), '<div class="typing"><span></span><span></span><span></span></div>')
+  try {
+    const msgs = await api(`/api/chats/${enc(id)}/messages?limit=100`)
+    $('#modal-body').innerHTML = msgs.length
+      ? `<div class="msgs">${msgs.map((m) => `<div class="msg ${m.is_bot ? 'bot' : m.from_me ? 'me' : ''}"><div class="who">${esc(m.is_bot ? 'AWIC' : m.sender_name || (m.from_me ? 'You' : m.sender_jid || ''))} · ${fmtTime(m.ts)}</div>${m.media_type === 'image' ? `📷 ${m.media_path ? '' : '(not stored) '}` : ''}${esc(m.text || '')}</div>`).join('')}</div>`
+      : '<div class="empty">No stored messages. Only enabled chats are stored.</div>'
+  } catch (e) { $('#modal-body').innerHTML = `<p class="error-text">${esc(e.message)}</p>` }
+}
+
+function sendPlain(id) {
+  const c = state.chats.find((x) => x.chat_id === id)
+  modal(`Send to ${chatLabel(c)}`, `<form id="send-form" class="form"><textarea id="send-text" rows="4" placeholder="Message (the reply prefix is added)"></textarea><button class="btn primary">Send</button></form>`)
+  $('#send-text').focus()
+  $('#send-form').onsubmit = (e) => {
+    e.preventDefault()
+    busy($('button', e.target), async () => {
+      await api('/api/send', { method: 'POST', body: { chatId: id, text: $('#send-text').value } })
+      toast('Sent')
+      $('#modal').classList.add('hidden')
+    })
+  }
+}
+
+// ---------- schedules ----------
+const PRESETS = [
+  ['Every day 9:00', '0 9 * * *'], ['Every day 21:30', '30 21 * * *'], ['Weekdays 10:00', '0 10 * * 1-5'],
+  ['Mondays 9:00', '0 9 * * 1'], ['Every 6 hours', '0 */6 * * *'], ['Hourly', '0 * * * *'], ['1st of month', '0 10 1 * *'],
+]
+$('#cron-presets').innerHTML = PRESETS.map(([l, c]) => `<button type="button" data-c="${c}">${l}</button>`).join('')
+$$('#cron-presets button').forEach((b) => (b.onclick = () => { $('#sched-cron').value = b.dataset.c; previewCron() }))
+$$('#sched-kind button').forEach((b) => (b.onclick = () => setKind(b.dataset.kind)))
+function setKind(kind) {
+  state.schedKind = kind
+  $$('#sched-kind button').forEach((b) => b.classList.toggle('active', b.dataset.kind === kind))
+  $('#sched-text-label').textContent = kind === 'prompt' ? 'Prompt (the AI writes the message)' : 'Message (sent exactly as written)'
+  $('#sched-text').placeholder = kind === 'prompt' ? "Share a fun fact about today's date" : 'Good morning everyone ☀️'
+}
+let previewT
+function previewCron() {
+  clearTimeout(previewT)
+  previewT = setTimeout(async () => {
+    const cron = $('#sched-cron').value.trim()
+    if (!cron) return ($('#cron-preview').textContent = '')
+    try {
+      const r = await api('/api/schedules/preview', { method: 'POST', body: { cron } })
+      $('#cron-preview').innerHTML = r.error ? `<span class="error-text">${esc(r.error)}</span>` : `Next: ${r.next.map(fmtIso).join(' · ')}`
+    } catch { /* ignore */ }
+  }, 250)
+}
+$('#sched-cron').oninput = previewCron
+
+function resetSchedForm() {
+  $('#sched-id').value = ''
+  $('#sched-name').value = ''
+  $('#sched-text').value = ''
+  $('#sched-cron').value = ''
+  $('#cron-preview').textContent = ''
+  $('#sched-form-title').textContent = 'New schedule'
+  $('#sched-cancel').classList.add('hidden')
+  setKind('prompt')
+}
+$('#sched-cancel').onclick = resetSchedForm
+
+$('#sched-form').onsubmit = (e) => {
+  e.preventDefault()
+  const id = $('#sched-id').value
+  const body = { chat_id: $('#sched-chat').value, name: $('#sched-name').value, kind: state.schedKind, prompt: $('#sched-text').value, cron: $('#sched-cron').value }
+  busy($('button[type=submit]', e.target), async () => {
+    await api(id ? `/api/schedules/${id}` : '/api/schedules', { method: id ? 'PATCH' : 'POST', body })
+    toast(id ? 'Schedule updated' : 'Schedule created')
+    resetSchedForm()
+    paintSchedules()
+  })
+}
+
+async function renderSchedules() {
+  await loadChats().catch(() => {})
+  const keep = $('#sched-chat').value
+  chatOptions($('#sched-chat'), { selected: keep || state.chats.find((c) => c.enabled)?.chat_id })
+  paintSchedules()
+}
+async function paintSchedules() {
+  let list
+  try { list = await api('/api/schedules') } catch (e) { return toast(e.message, true) }
+  $('#sched-list').innerHTML = list.length
+    ? list.map((s) => `
+      <div class="sched" data-id="${s.id}">
+        <div class="sched-head">
+          <label class="toggle"><input type="checkbox" class="en" ${s.enabled ? 'checked' : ''} /><span></span></label>
+          <div class="title">${esc(s.name || (s.kind === 'prompt' ? 'AI prompt' : 'Message'))}</div>
+          <span class="badge ${s.kind === 'prompt' ? 'blue' : ''}">${s.kind === 'prompt' ? '🧠 AI' : '💬 fixed'}</span>
+          <code>${esc(s.cron)}</code>
+        </div>
+        <div class="muted small">→ ${esc(s.chat_name || s.chat_id)} ${s.chat_enabled ? '' : '<span class="badge red">chat disabled: will skip</span>'}</div>
+        <div class="text">${esc(s.prompt)}</div>
+        <div class="muted small">${s.next.length ? `Next: ${s.next.map(fmtIso).join(' · ')}` : 'Paused'}${s.last_run_at ? ` · Last: ${fmtTime(s.last_run_at)} (${esc(s.last_status)})` : ''}</div>
+        <div class="row">
+          <button class="btn small run">Run now</button>
+          <button class="btn small edit">Edit</button>
+          <button class="btn small danger del">Delete</button>
+        </div>
+      </div>`).join('')
+    : '<div class="empty">No schedules yet. Create one on the left.</div>'
+  for (const el of $$('.sched')) {
+    const s = list.find((x) => x.id === Number(el.dataset.id))
+    $('.en', el).onchange = async (e) => {
+      try { await api(`/api/schedules/${s.id}`, { method: 'PATCH', body: { enabled: e.target.checked } }); toast(e.target.checked ? 'Resumed' : 'Paused'); paintSchedules() } catch (err) { toast(err.message, true); e.target.checked = !e.target.checked }
+    }
+    $('.run', el).onclick = (e) => busy(e.target, async () => { const r = await api(`/api/schedules/${s.id}/run`, { method: 'POST', body: {} }); toast(`Ran: ${r.status}`, r.status !== 'ok'); paintSchedules() })
+    $('.del', el).onclick = async () => { if (!confirm('Delete this schedule?')) return; await api(`/api/schedules/${s.id}`, { method: 'DELETE' }); toast('Deleted'); paintSchedules() }
+    $('.edit', el).onclick = () => {
+      $('#sched-id').value = s.id
+      chatOptions($('#sched-chat'), { selected: s.chat_id })
+      $('#sched-name').value = s.name || ''
+      $('#sched-text').value = s.prompt
+      $('#sched-cron').value = s.cron
+      setKind(s.kind)
+      previewCron()
+      $('#sched-form-title').textContent = `Edit schedule #${s.id}`
+      $('#sched-cancel').classList.remove('hidden')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }
+}
+
+// ---------- playground ----------
+async function renderPlayground() {
+  await loadChats().catch(() => {})
+  const keep = $('#pg-chat').value
+  chatOptions($('#pg-chat'), { includeNone: true, onlyEnabled: true, selected: keep })
+}
+$('#pg-form').onsubmit = (e) => {
+  e.preventDefault()
+  const out = $('#pg-result')
+  out.classList.remove('muted')
+  out.innerHTML = '<div class="typing"><span></span><span></span><span></span></div>'
+  busy($('#pg-run'), async () => {
+    try {
+      const r = await api('/api/trigger', { method: 'POST', body: { chatId: $('#pg-chat').value || null, prompt: $('#pg-prompt').value, sendToChat: $('#pg-send').checked } })
+      const badge = `<span class="badge ${r.status === 'ok' ? 'green' : 'red'}">${esc(r.status)}</span>`
+      out.innerHTML = r.status === 'ok'
+        ? `${badge}${r.sendError ? ` <span class="badge red">not sent: ${esc(r.sendError)}</span>` : ''}<div style="margin-top:10px"><div class="bubble">${esc(r.text)}</div>${r.imageUrl ? `<img src="${r.imageUrl}" alt="generated" />` : ''}</div>`
+        : `${badge}<p class="error-text">${esc(r.error || '')}</p>`
+    } catch (err) {
+      out.innerHTML = `<p class="error-text">${esc(err.message)}</p>`
+    }
+  })
+}
+$('#pg-plain').onclick = (e) => {
+  const chatId = $('#pg-chat').value
+  if (!chatId) return toast('Pick a chat first', true)
+  busy(e.target, async () => { await api('/api/send', { method: 'POST', body: { chatId, text: $('#pg-prompt').value } }); toast('Sent') })
+}
+
+// ---------- settings ----------
+async function renderSettings() {
+  try { state.settings = await api('/api/settings') } catch (e) { return toast(e.message, true) }
+  paintSettings()
+}
+
+function fieldInput(f) {
+  const id = `s-${f.key}`
+  if (f.type === 'textarea') return `<textarea id="${id}" rows="7">${esc(f.value)}</textarea>`
+  if (f.type === 'bool') return `<label class="toggle"><input id="${id}" type="checkbox" ${f.value ? 'checked' : ''} /><span></span></label>`
+  if (f.type === 'select') return `<select id="${id}">${f.options.map((o) => `<option ${o === f.value ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+  if (f.type === 'secret') {
+    return `<div class="inline"><input id="${id}" type="password" placeholder="${f.isSet ? esc(f.value) + ' (set: type to replace)' : 'not set'}" autocomplete="off" />
+      ${f.isSet ? `<button type="button" class="btn small reveal" data-key="${f.key}" title="Show">👁</button><button type="button" class="btn small danger clear" data-key="${f.key}" title="Delete">🗑</button>` : ''}</div>`
+  }
+  return `<input id="${id}" type="${f.type === 'number' ? 'number' : 'text'}" value="${esc(f.value)}" ${f.type === 'number' ? 'step="any"' : ''} ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} />`
+}
+
+function paintSettings() {
+  const { known, custom } = state.settings
+  const groups = {}
+  for (const f of known) (groups[f.group] ||= []).push(f)
+  const ICON = { 'AI model': '🧠', 'LangSmith tracing': '🛰', 'Image generation': '🖼', 'Bot behaviour': '💬', Limits: '⏱', Storage: '💾', 'Resource guard': '🛡' }
+  $('#settings-groups').innerHTML = Object.entries(groups).map(([g, fields]) => `
+    <form class="card sgroup" data-group="${esc(g)}">
+      <h3>${ICON[g] || '⚙'} ${esc(g)}</h3>
+      ${fields.map((f) => `
+        <div class="field" data-key="${f.key}" data-type="${f.type}">
+          <div class="label">${esc(f.label)} <code class="muted">${f.key}</code>${f.type !== 'secret' && f.isSet ? ` <button type="button" class="btn small ghost reset" data-key="${f.key}" title="Reset to default">↺</button>` : ''}</div>
+          ${fieldInput(f)}
+          ${f.help ? `<div class="help">${esc(f.help)}</div>` : ''}
+        </div>`).join('')}
+      <div class="group-foot"><button class="btn primary">Save ${esc(g)}</button></div>
+    </form>`).join('') + `
+    <div class="card">
+      <h3>🔑 Custom keys & secrets</h3>
+      <p class="muted small">Store any extra API key here for later. It's saved in the database and never written to logs.</p>
+      <div class="list">${custom.length ? custom.map((c) => `<div class="item row"><code style="flex:1">${esc(c.key)}</code><span class="muted mono">${esc(c.value)}</span><button class="btn small reveal" data-key="${esc(c.key)}">👁</button><button class="btn small danger clear" data-key="${esc(c.key)}">🗑</button></div>`).join('') : '<div class="empty">No custom keys.</div>'}</div>
+      <form id="custom-form" class="row" style="margin-top:12px">
+        <input id="custom-key" placeholder="KEY_NAME" style="max-width:200px" />
+        <input id="custom-val" type="password" placeholder="value" />
+        <button class="btn primary">Add</button>
+      </form>
+    </div>`
+
+  // dirty tracking
+  for (const inp of $$('#settings-groups .field input, #settings-groups .field textarea, #settings-groups .field select')) {
+    inp.addEventListener('input', () => inp.classList.add('dirty'))
+    inp.addEventListener('change', () => inp.classList.add('dirty'))
+  }
+  for (const form of $$('.sgroup')) {
+    form.onsubmit = (e) => {
+      e.preventDefault()
+      const body = {}
+      for (const fld of $$('.field', form)) {
+        const inp = $('input, textarea, select', fld)
+        if (!inp.classList.contains('dirty')) continue
+        if (fld.dataset.type === 'secret' && !inp.value) continue
+        body[fld.dataset.key] = fld.dataset.type === 'bool' ? inp.checked : inp.value
+      }
+      if (!Object.keys(body).length) return toast('Nothing changed')
+      busy($('.group-foot button', form), async () => {
+        state.settings = await api('/api/settings', { method: 'PUT', body })
+        toast(`${form.dataset.group} saved`)
+        paintSettings()
+      })
+    }
+  }
+  for (const b of $$('#settings-groups .reveal')) {
+    b.onclick = async () => {
+      try {
+        const { value } = await api(`/api/settings/${enc(b.dataset.key)}/reveal`)
+        modal(b.dataset.key, `<input class="mono" value="${esc(value)}" readonly onclick="this.select()" />`)
+      } catch (e) { toast(e.message, true) }
+    }
+  }
+  for (const b of $$('#settings-groups .clear, #settings-groups .reset')) {
+    b.onclick = async () => {
+      if (b.classList.contains('clear') && !confirm(`Delete ${b.dataset.key}?`)) return
+      try { state.settings = await api(`/api/settings/${enc(b.dataset.key)}`, { method: 'DELETE' }); toast('Done'); paintSettings() } catch (e) { toast(e.message, true) }
+    }
+  }
+  $('#custom-form').onsubmit = (e) => {
+    e.preventDefault()
+    const key = $('#custom-key').value.trim()
+    busy($('button', e.target), async () => {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { [key]: $('#custom-val').value } })
+      toast(`${key} saved`)
+      paintSettings()
+    })
+  }
+}
+
+// ---------- boot ----------
+api('/api/status').then(showApp).catch(() => showLogin())

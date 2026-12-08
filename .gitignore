@@ -1,0 +1,14 @@
+node_modules/
+data/
+.env
+*.log
+
+# Terraform
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/terraform.tfvars
+infra/terraform/.terraform.lock.hcl
+
+# Claude local settings
+.claude/settings.local.json

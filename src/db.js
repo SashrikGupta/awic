@@ -1,0 +1,101 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import Database from 'better-sqlite3'
+
+// Append-only list: each entry upgrades user_version by one.
+const MIGRATIONS = [
+  `
+  CREATE TABLE chats (
+    chat_id     TEXT PRIMARY KEY,
+    name        TEXT,
+    is_group    INTEGER NOT NULL DEFAULT 0,
+    enabled     INTEGER NOT NULL DEFAULT 0,
+    mode        TEXT NOT NULL DEFAULT 'owner' CHECK (mode IN ('owner', 'all')),
+    daily_cap   INTEGER NOT NULL DEFAULT 50,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
+
+  CREATE TABLE messages (
+    chat_id     TEXT NOT NULL,
+    msg_id      TEXT NOT NULL,
+    sender_jid  TEXT,
+    sender_name TEXT,
+    from_me     INTEGER NOT NULL DEFAULT 0,
+    is_bot      INTEGER NOT NULL DEFAULT 0,
+    ts          INTEGER NOT NULL,
+    text        TEXT,
+    media_type  TEXT,
+    media_path  TEXT,
+    quoted_id   TEXT,
+    raw_message TEXT,
+    PRIMARY KEY (chat_id, msg_id)
+  );
+  CREATE INDEX idx_messages_chat_ts ON messages (chat_id, ts);
+  CREATE INDEX idx_messages_ts ON messages (ts);
+
+  CREATE TABLE ai_calls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts            INTEGER NOT NULL,
+    day           TEXT NOT NULL,
+    chat_id       TEXT,
+    user_jid      TEXT,
+    source        TEXT NOT NULL CHECK (source IN ('whatsapp', 'cron', 'web')),
+    kind          TEXT NOT NULL DEFAULT 'text',
+    model         TEXT,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    status        TEXT NOT NULL,
+    error         TEXT
+  );
+  CREATE INDEX idx_ai_calls_day_chat ON ai_calls (day, chat_id);
+
+  CREATE TABLE schedules (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id     TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+    name        TEXT,
+    cron        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'prompt' CHECK (kind IN ('prompt', 'message')),
+    prompt      TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    last_run_at INTEGER,
+    last_status TEXT,
+    created_at  INTEGER NOT NULL
+  );
+
+  CREATE TABLE settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT,
+    updated_at  INTEGER NOT NULL
+  );
+  `,
+]
+
+let db
+
+/** Open (or create) the database and run pending migrations. Pass ':memory:' in tests. */
+export function initDb(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true })
+  db = new Database(file)
+  db.pragma('journal_mode = WAL')
+  db.pragma('foreign_keys = ON')
+  db.pragma('busy_timeout = 5000')
+  const current = db.pragma('user_version', { simple: true })
+  for (let v = current; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v])
+      db.pragma(`user_version = ${v + 1}`)
+    })()
+  }
+  return db
+}
+
+export function getDb() {
+  if (!db) throw new Error('db not initialised')
+  return db
+}
+
+export function closeDb() {
+  if (db) db.close()
+  db = undefined
+}

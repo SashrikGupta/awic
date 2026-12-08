@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+project_id = "your-vm-project-id"
+region     = "us-central1"
+zone       = "us-central1-a"
+
+# Optional ₹100 budget alert. Leave empty to skip.
+billing_account_id = ""
+budget_amount_inr  = 100
+
+# Keep false unless you want the Caddy + DuckDNS public page.
+public_web = false

@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Bash(curl:*)",
+      "PowerShell",
+      "WebFetch",
+      "WebSearch"
+    ]
+  }
+}

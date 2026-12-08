@@ -1,0 +1,41 @@
+services:
+  bot:
+    build: .
+    image: awic:latest
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: Asia/Kolkata
+      DATA_DIR: /app/data
+      WEB_HOST: 0.0.0.0
+      # deploy.sh sets this to true on the VM; never true on a laptop
+      HOST_DISK_GUARD: ${HOST_DISK_GUARD:-false}
+    ports:
+      - "127.0.0.1:3000:3000" # local only; never plain "3000:3000"
+    volumes:
+      - ./data:/app/data
+    # Hard cap at half of the e2-micro's 1 GB, with no swap on top
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy: # optional: docker compose --profile public up -d
+    image: caddy:2
+    profiles: ["public"]
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+    mem_limit: 64m
+    depends_on: [bot]
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }

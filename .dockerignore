@@ -1,0 +1,12 @@
+node_modules
+data
+.env
+.git
+.claude
+infra
+test
+scripts
+*.md
+*.log
+*.tfstate*
+terraform.tfvars

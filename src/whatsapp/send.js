@@ -1,0 +1,93 @@
+// All outgoing WhatsApp traffic goes through here: enabled-chat guard, per-chat
+// queue (one send per SEND_GAP_SEC), reply prefix, and the sentIds set that stops
+// the bot from answering itself.
+import { generateMessageIDV2, BufferJSON } from 'baileys'
+import { wa } from './socket.js'
+import * as settings from '../settings.js'
+import { isEnabled } from '../repos/chats.js'
+import { saveBotMessage } from '../repos/messages.js'
+import { log } from '../log.js'
+import { nowSec, sleep } from '../util/time.js'
+
+const logger = log.child({ mod: 'send' })
+
+const MAX_SENT_IDS = 1000
+export const sentIds = new Set()
+
+function remember(id) {
+  sentIds.add(id)
+  if (sentIds.size > MAX_SENT_IDS) sentIds.delete(sentIds.values().next().value)
+}
+
+const tails = new Map() // chatId -> Promise
+const lastSendAt = new Map() // chatId -> ms
+
+function enqueue(chatId, fn) {
+  const prev = tails.get(chatId) || Promise.resolve()
+  const run = prev.then(async () => {
+    const gap = settings.get('SEND_GAP_SEC') * 1000
+    const wait = (lastSendAt.get(chatId) || 0) + gap - Date.now()
+    if (wait > 0) await sleep(wait)
+    try {
+      return await fn()
+    } finally {
+      lastSendAt.set(chatId, Date.now())
+    }
+  })
+  tails.set(chatId, run.catch(() => {}))
+  return run
+}
+
+function guard(chatId) {
+  if (!wa.sock || wa.status !== 'connected') throw new Error('WhatsApp is not connected')
+  if (!isEnabled(chatId)) throw new Error('Chat is not enabled')
+}
+
+async function sendRaw(chatId, content, { quoted, text, mediaType = null, mediaPath = null } = {}) {
+  guard(chatId)
+  const id = generateMessageIDV2(wa.sock.user?.id)
+  remember(id) // before sending: the upsert echo can arrive before sendMessage resolves
+  const sent = await wa.sock.sendMessage(chatId, content, { messageId: id, ...(quoted ? { quoted } : {}) })
+  const msgId = sent?.key?.id || id
+  remember(msgId)
+  try {
+    saveBotMessage({
+      chat_id: chatId,
+      msg_id: msgId,
+      ts: nowSec(),
+      text,
+      media_type: mediaType,
+      media_path: mediaPath,
+      quoted_id: quoted?.key?.id || null,
+      raw_message: sent?.message ? JSON.stringify(sent.message, BufferJSON.replacer) : null,
+    })
+  } catch (err) {
+    logger.warn({ err: err.message }, 'could not save bot message')
+  }
+  return sent
+}
+
+export const prefixed = (text) => `${settings.get('REPLY_PREFIX')}${text}`
+
+/** Send text with the reply prefix, quoting `quoted` when given. */
+export function sendText(chatId, text, quoted = null) {
+  const body = prefixed(text)
+  return enqueue(chatId, () => sendRaw(chatId, { text: body }, { quoted, text: body }))
+}
+
+export function sendImage(chatId, buffer, caption, quoted = null, mediaPath = null) {
+  const body = caption ? prefixed(caption) : settings.get('REPLY_PREFIX').trim()
+  return enqueue(chatId, () =>
+    sendRaw(chatId, { image: buffer, caption: body }, { quoted, text: body, mediaType: 'image', mediaPath }),
+  )
+}
+
+/** Hourglass-style reaction on a trigger message. Never throws. */
+export async function react(chatId, key, emoji = '⏳') {
+  try {
+    guard(chatId)
+    await enqueue(chatId, () => wa.sock.sendMessage(chatId, { react: { text: emoji, key } }))
+  } catch (err) {
+    logger.debug({ err: err.message }, 'react failed')
+  }
+}

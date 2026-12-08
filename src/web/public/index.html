@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AWIC</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤖</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Login -->
+  <section id="login" class="login hidden">
+    <form id="login-form" class="login-card">
+      <div class="brand big"><span class="logo">🤖</span> AWIC</div>
+      <p class="muted">WhatsApp AI bot control room</p>
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password" autofocus />
+      <button class="btn primary wide" type="submit">Unlock</button>
+      <p id="login-error" class="error-text"></p>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="brand"><span class="logo">🤖</span> AWIC</div>
+      <nav id="tabs">
+        <button data-tab="dashboard" class="active">Dashboard</button>
+        <button data-tab="chats">Chats</button>
+        <button data-tab="schedules">Schedules</button>
+        <button data-tab="playground">Playground</button>
+        <button data-tab="settings">Settings</button>
+      </nav>
+      <div class="top-right">
+        <span id="wa-pill" class="pill">…</span>
+        <button id="logout" class="btn ghost small">Log out</button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Dashboard -->
+      <section id="tab-dashboard" class="tab">
+        <div class="grid">
+          <div class="card" id="wa-card"></div>
+          <div class="card" id="ai-card"></div>
+          <div class="card" id="res-card"></div>
+        </div>
+        <div class="grid two">
+          <div class="card">
+            <h3>Guard events</h3>
+            <div id="events" class="list"></div>
+          </div>
+          <div class="card">
+            <h3>Recent AI calls</h3>
+            <div id="recent-calls" class="list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Last 7 days</h3>
+          <div id="usage-table"></div>
+        </div>
+      </section>
+
+      <!-- Chats -->
+      <section id="tab-chats" class="tab hidden">
+        <div class="toolbar">
+          <input id="chat-search" placeholder="Search chats…" />
+          <label class="check"><input type="checkbox" id="only-enabled" /> Enabled only</label>
+          <div class="spacer"></div>
+          <button id="sync-groups" class="btn">↻ Sync groups</button>
+        </div>
+        <div class="card join">
+          <div>
+            <h3>Join a group by invite link</h3>
+            <p class="muted small">The group is added disabled. Turn it on below when everyone's OK with it.</p>
+          </div>
+          <form id="join-form" class="row">
+            <input id="join-link" placeholder="https://chat.whatsapp.com/…" />
+            <button class="btn primary">Join</button>
+          </form>
+        </div>
+        <div id="chat-list" class="chat-list"></div>
+      </section>
+
+      <!-- Schedules -->
+      <section id="tab-schedules" class="tab hidden">
+        <div class="grid two wide-left">
+          <div class="card">
+            <h3 id="sched-form-title">New schedule</h3>
+            <form id="sched-form" class="form">
+              <input type="hidden" id="sched-id" />
+              <label>Chat <select id="sched-chat"></select></label>
+              <label>Name <input id="sched-name" placeholder="Morning hello" /></label>
+              <div class="seg" id="sched-kind">
+                <button type="button" data-kind="prompt" class="active">🧠 AI prompt</button>
+                <button type="button" data-kind="message">💬 Fixed message</button>
+              </div>
+              <label><span id="sched-text-label">Prompt</span>
+                <textarea id="sched-text" rows="4" placeholder="Share a fun fact about today's date"></textarea>
+              </label>
+              <label>When (cron, IST)
+                <input id="sched-cron" placeholder="0 9 * * *" />
+              </label>
+              <div class="presets" id="cron-presets"></div>
+              <div id="cron-preview" class="muted small"></div>
+              <div class="row">
+                <button class="btn primary" type="submit">Save schedule</button>
+                <button class="btn ghost hidden" type="button" id="sched-cancel">Cancel edit</button>
+              </div>
+            </form>
+          </div>
+          <div>
+            <div id="sched-list" class="list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Playground -->
+      <section id="tab-playground" class="tab hidden">
+        <div class="grid two wide-left">
+          <div class="card">
+            <h3>Ask the agent</h3>
+            <form id="pg-form" class="form">
+              <label>Chat context <select id="pg-chat"></select></label>
+              <label>Prompt <textarea id="pg-prompt" rows="5" placeholder="Summarise what everyone said today. Or: imagine a cat surfing in Goa"></textarea></label>
+              <label class="check"><input type="checkbox" id="pg-send" /> Also send the reply to the chat</label>
+              <div class="row">
+                <button class="btn primary" id="pg-run">Run ▶</button>
+                <button class="btn" type="button" id="pg-plain">Send as plain message</button>
+              </div>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Result</h3>
+            <div id="pg-result" class="pg-result muted">Run a prompt to see the reply here.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section id="tab-settings" class="tab hidden">
+        <div id="settings-groups" class="settings"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-head"><h3 id="modal-title"></h3><button class="btn ghost small" id="modal-close">✕</button></div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+  <div id="toasts"></div>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
