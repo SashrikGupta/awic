@@ -50,6 +50,21 @@ export class Gate {
     this.notices.add(key)
     return true
   }
+
+  /** Counts uses of `key` (e.g. `${chatId}:${day}`); true while still at or under `max`. */
+  budget(key, max) {
+    this.counts ||= new Map()
+    const n = (this.counts.get(key) || 0) + 1
+    if (this.counts.size > 2000) this.counts.clear()
+    this.counts.set(key, n)
+    return n <= max
+  }
+
+  /** Memory pressure: drop only cooldown entries that have already expired. */
+  pruneExpired(sec) {
+    const t = this.now()
+    for (const [user, last] of this.lastByUser) if (t - last >= sec * 1000) this.lastByUser.delete(user)
+  }
 }
 
 export const gate = new Gate()

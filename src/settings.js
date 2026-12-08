@@ -16,8 +16,8 @@ export const SCHEMA = [
   { key: 'GEMINI_MODEL', group: 'AI model', label: 'Model', type: 'text', default: 'gemini-2.5-flash-lite', help: 'Any Flash / Flash-Lite model with a free tier.' },
   { key: 'GEMINI_BASE_URL', group: 'AI model', label: 'API base URL', type: 'url', default: '', help: 'Leave empty for Google\'s default endpoint.' },
   { key: 'SYSTEM_PROMPT', group: 'AI model', label: 'System prompt', type: 'textarea', default: DEFAULT_SYSTEM_PROMPT },
-  { key: 'MAX_OUTPUT_TOKENS', group: 'AI model', label: 'Max reply tokens', type: 'number', default: 300 },
-  { key: 'TEMPERATURE', group: 'AI model', label: 'Temperature', type: 'number', default: 0.7 },
+  { key: 'MAX_OUTPUT_TOKENS', group: 'AI model', label: 'Max reply tokens', type: 'number', default: 300, min: 50, max: 2048 },
+  { key: 'TEMPERATURE', group: 'AI model', label: 'Temperature', type: 'number', default: 0.7, min: 0, max: 2 },
 
   // LangSmith
   { key: 'LANGSMITH_TRACING', group: 'LangSmith tracing', label: 'Tracing on', type: 'bool', default: false },
@@ -27,10 +27,11 @@ export const SCHEMA = [
 
   // Images
   { key: 'IMAGE_PROVIDER', group: 'Image generation', label: 'Provider', type: 'select', options: ['off', 'cloudflare', 'pollinations', 'gemini'], default: 'off' },
+  { key: 'IMAGE_DAILY_CAP', group: 'Image generation', label: 'Images per day (all chats)', type: 'number', default: 50, min: 0, max: 200, help: 'Counted from 00:00 UTC (05:30 IST), when Cloudflare\'s free Neurons reset. Failed attempts count too. 50 stays inside the free 10,000 Neurons on either Cloudflare model.' },
   { key: 'IMAGE_TRIGGER_WORDS', group: 'Image generation', label: 'Image words', type: 'text', default: 'imagine, draw, /img', help: 'When a provider is on, "@awic bot imagine a cat on a bike" generates an image.' },
   { key: 'CLOUDFLARE_ACCOUNT_ID', group: 'Image generation', label: 'Cloudflare account ID', type: 'text', default: '', help: 'Cloudflare dashboard → Workers AI → "Use REST API" shows it.' },
   { key: 'CLOUDFLARE_API_TOKEN', group: 'Image generation', label: 'Cloudflare API token', type: 'secret', help: 'Token with "Workers AI - Read" and "Workers AI - Edit" (the Workers AI template). Free: 10,000 Neurons/day, resets 05:30 IST.' },
-  { key: 'CLOUDFLARE_IMAGE_MODEL', group: 'Image generation', label: 'Cloudflare image model', type: 'text', default: '@cf/black-forest-labs/flux-1-schnell', help: 'flux-1-schnell ≈ 57+ free images/day. @cf/black-forest-labs/flux-2-klein-4b ≈ 95/day, better quality.' },
+  { key: 'CLOUDFLARE_IMAGE_MODEL', group: 'Image generation', label: 'Cloudflare image model', type: 'text', default: '@cf/black-forest-labs/flux-1-schnell', help: 'flux-1-schnell ≈ 57–170 free images/day. @cf/black-forest-labs/flux-2-klein-4b ≈ 95/day, better quality. Keep the account on the Workers FREE plan: on Workers Paid, use past 10,000 Neurons/day is billed.' },
   { key: 'CLOUDFLARE_BASE_URL', group: 'Image generation', label: 'Cloudflare API base URL', type: 'url', default: 'https://api.cloudflare.com/client/v4' },
   { key: 'POLLINATIONS_API_KEY', group: 'Image generation', label: 'Pollinations key', type: 'secret', help: 'Free key from enter.pollinations.ai' },
   { key: 'POLLINATIONS_BASE_URL', group: 'Image generation', label: 'Pollinations base URL', type: 'url', default: 'https://gen.pollinations.ai' },
@@ -42,20 +43,20 @@ export const SCHEMA = [
   { key: 'REPLY_TO_BOT_TRIGGERS', group: 'Bot behaviour', label: 'Replying to a bot message triggers it', type: 'bool', default: true },
   { key: 'REPLY_PREFIX', group: 'Bot behaviour', label: 'Reply prefix', type: 'text', default: '🤖 ', help: 'Marks every bot message. Also how the bot recognises its own messages.' },
   { key: 'OWNER_JIDS', group: 'Bot behaviour', label: 'Owner IDs', type: 'text', default: '', help: 'Only needed on a dedicated bot number: your phone JID and LID, comma-separated. On a shared number your own messages count as owner.' },
-  { key: 'HISTORY_MESSAGES', group: 'Bot behaviour', label: 'History messages sent as context', type: 'number', default: 25 },
-  { key: 'MAX_CONTEXT_CHARS', group: 'Bot behaviour', label: 'Max context characters', type: 'number', default: 8000 },
-  { key: 'STALE_MESSAGE_SEC', group: 'Bot behaviour', label: 'Ignore triggers older than (sec)', type: 'number', default: 300 },
+  { key: 'HISTORY_MESSAGES', group: 'Bot behaviour', label: 'History messages sent as context', type: 'number', default: 25, min: 0, max: 100 },
+  { key: 'MAX_CONTEXT_CHARS', group: 'Bot behaviour', label: 'Max context characters', type: 'number', default: 8000, min: 500, max: 20000 },
+  { key: 'STALE_MESSAGE_SEC', group: 'Bot behaviour', label: 'Ignore triggers older than (sec)', type: 'number', default: 300, min: 30, max: 3600 },
 
   // Limits
-  { key: 'USER_COOLDOWN_SEC', group: 'Limits', label: 'Per-user cooldown (sec)', type: 'number', default: 30 },
-  { key: 'GLOBAL_DAILY_CAP', group: 'Limits', label: 'AI calls per day, all chats', type: 'number', default: 200 },
-  { key: 'DEFAULT_CHAT_DAILY_CAP', group: 'Limits', label: 'Default per-chat daily cap', type: 'number', default: 50 },
-  { key: 'MIN_CRON_INTERVAL_MIN', group: 'Limits', label: 'Shortest schedule interval (min)', type: 'number', default: 60 },
-  { key: 'SEND_GAP_SEC', group: 'Limits', label: 'Gap between sends per chat (sec)', type: 'number', default: 2 },
+  { key: 'USER_COOLDOWN_SEC', group: 'Limits', label: 'Per-user cooldown (sec)', type: 'number', default: 30, min: 5, max: 3600 },
+  { key: 'GLOBAL_DAILY_CAP', group: 'Limits', label: 'AI calls per day, all chats', type: 'number', default: 200, min: 0, max: 1000, help: 'Every attempt counts, failed ones too (they can still use quota). Fixed-message schedules count as well.' },
+  { key: 'DEFAULT_CHAT_DAILY_CAP', group: 'Limits', label: 'Default per-chat daily cap', type: 'number', default: 50, min: 0, max: 500 },
+  { key: 'MIN_CRON_INTERVAL_MIN', group: 'Limits', label: 'Shortest schedule interval (min)', type: 'number', default: 60, min: 60, max: 10080 },
+  { key: 'SEND_GAP_SEC', group: 'Limits', label: 'Gap between sends per chat (sec)', type: 'number', default: 2, min: 1, max: 60 },
 
   // Storage
-  { key: 'RETENTION_DAYS', group: 'Storage', label: 'Keep messages & photos (days)', type: 'number', default: 30, help: '0 keeps them forever.' },
-  { key: 'MAX_PHOTO_MB', group: 'Storage', label: 'Max photo size to store (MB)', type: 'number', default: 5 },
+  { key: 'RETENTION_DAYS', group: 'Storage', label: 'Keep messages & photos (days)', type: 'number', default: 30, min: 0, max: 365, help: '0 keeps them forever (the 2 GB data/ cap still applies).' },
+  { key: 'MAX_PHOTO_MB', group: 'Storage', label: 'Max photo size to store (MB)', type: 'number', default: 5, min: 1, max: 10 },
 
   // Resource guard: keep RAM and disk at or under half of the e2-micro free tier (1 GB RAM, 30 GB disk)
   { key: 'DATA_BUDGET_MB', group: 'Resource guard', label: 'Max size of data/ (MB)', type: 'number', default: 2048, min: 100, max: 2048, help: 'Hard ceiling 2048. Cleanup starts at 90%: oldest generated images, then oldest messages + photos. You are notified each time.' },

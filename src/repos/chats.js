@@ -71,7 +71,7 @@ export function updateChat(chatId, patch) {
   }
   if (patch.daily_cap !== undefined) {
     const cap = Number(patch.daily_cap)
-    if (!Number.isInteger(cap) || cap < 0) return 'daily_cap must be a whole number ≥ 0'
+    if (!Number.isInteger(cap) || cap < 0 || cap > 500) return 'daily_cap must be a whole number from 0 to 500'
     next.daily_cap = cap
   }
   if (patch.name !== undefined) next.name = String(patch.name).slice(0, 200) || null
@@ -92,6 +92,20 @@ export function updateChat(chatId, patch) {
     .run(next.enabled, next.mode, next.daily_cap, next.name, next.trigger_words ?? null, next.system_prompt ?? null, next.updated_at, chatId)
   cache.set(chatId, next)
   return next
+}
+
+/**
+ * Every unknown sender gets a (disabled) row so it shows on the page. Drop the ones nobody
+ * turned on or configured and that have been quiet for `days`, so strangers messaging the
+ * number can't grow the table forever. Groups, enabled chats and chats with schedules stay.
+ */
+export function pruneIdleChats(days = 30, now = nowSec()) {
+  const removed = getDb()
+    .prepare(`DELETE FROM chats WHERE enabled = 0 AND is_group = 0 AND trigger_words IS NULL AND system_prompt IS NULL
+      AND updated_at < ? AND chat_id NOT IN (SELECT chat_id FROM schedules)`)
+    .run(now - days * 86400).changes
+  if (removed) loadChats()
+  return removed
 }
 
 /** First boot only: enable SEED_CHAT_IDS in owner mode. */

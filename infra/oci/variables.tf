@@ -1,0 +1,94 @@
+# ---------- OCI API key (Console → profile icon → My profile → API keys → Add API key) ----------
+variable "tenancy_ocid" {
+  type = string
+}
+variable "user_ocid" {
+  type = string
+}
+variable "fingerprint" {
+  type = string
+}
+variable "private_key_path" {
+  type        = string
+  description = "Path to the API private key .pem downloaded when you added the API key."
+}
+
+variable "region" {
+  type        = string
+  description = "Your HOME region (chosen at sign-up; Always Free resources only exist there), e.g. ap-mumbai-1 or ap-hyderabad-1."
+}
+
+variable "compartment_ocid" {
+  type        = string
+  default     = ""
+  description = "Where the VM, network and bucket go. Empty = the root compartment (the tenancy)."
+}
+
+# ---------- VM (Always Free: Ampere A1 up to 2 OCPU + 12 GB in total) ----------
+variable "ocpus" {
+  type    = number
+  default = 2
+  validation {
+    condition     = var.ocpus >= 1 && var.ocpus <= 2
+    error_message = "Always Free covers at most 2 A1 OCPUs in total."
+  }
+}
+variable "memory_gb" {
+  type    = number
+  default = 12
+  validation {
+    condition     = var.memory_gb >= 6 && var.memory_gb <= 12
+    error_message = "Always Free covers at most 12 GB of A1 memory in total."
+  }
+}
+variable "boot_volume_gb" {
+  type        = number
+  default     = 50
+  description = "Always Free block storage is 200 GB in total (boot + block volumes)."
+  validation {
+    condition     = var.boot_volume_gb >= 50 && var.boot_volume_gb <= 100
+    error_message = "Use 50-100 GB: enough for the bot, well inside the free 200 GB."
+  }
+}
+variable "availability_domain_index" {
+  type        = number
+  default     = 0
+  description = "Try 1 or 2 if you get 'Out of host capacity' (regions with one AD only have 0)."
+}
+
+# ---------- access ----------
+variable "ssh_public_key_path" {
+  type    = string
+  default = "~/.ssh/id_ed25519.pub"
+}
+variable "ssh_source_cidr" {
+  type        = string
+  description = "Only this address range may SSH in: your public IP as x.x.x.x/32 (curl -4 ifconfig.me). Re-apply if it changes."
+  validation {
+    condition     = can(cidrhost(var.ssh_source_cidr, 0)) && var.ssh_source_cidr != "0.0.0.0/0"
+    error_message = "Give your own IP as x.x.x.x/32, not 0.0.0.0/0."
+  }
+}
+
+# ---------- cost guardrails ----------
+variable "budget_alert_email" {
+  type        = string
+  description = "Gets an email when ANY actual spend shows up (and when a charge is forecast)."
+}
+variable "budget_amount" {
+  type        = number
+  default     = 1
+  description = "Monthly budget in your billing currency. With 1, the alert fires at the first 1% (0.01)."
+}
+variable "enable_quotas" {
+  type        = bool
+  default     = true
+  description = "Hard quotas that block creating anything outside the Always Free set (see guardrails.tf)."
+}
+
+# ---------- backups ----------
+variable "backup_url_expires" {
+  type        = string
+  default     = "2030-12-31T00:00:00Z"
+  description = "Expiry of the pre-authenticated backup URL (RFC 3339). Re-apply with a later date before then."
+}

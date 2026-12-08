@@ -5,7 +5,9 @@ import cron from 'node-cron'
 import { TZ, config } from '../config.js'
 import { log } from '../log.js'
 import * as settings from '../settings.js'
-import { getDb } from '../db.js'
+import { compactDb } from '../db.js'
+import { measureData } from '../guard.js'
+import { pruneIdleChats } from '../repos/chats.js'
 import { oldBatch, deleteRows } from '../repos/messages.js'
 import { trimCalls } from '../repos/aiCalls.js'
 import { removeFile } from '../media/photos.js'
@@ -42,9 +44,10 @@ export function startMaintenance() {
     cron.schedule('30 3 * * *', () => runRetention(), { ...opts, name: 'retention' }),
     cron.schedule('40 3 * * *', () => logger.info({ deleted: trimCalls(90) }, 'ai_calls trimmed'), { ...opts, name: 'trim-ai-calls' }),
     cron.schedule('0 4 * * 0', () => {
-      getDb().exec('VACUUM')
-      logger.info('vacuum done')
+      const ran = compactDb(settings.get('DATA_BUDGET_MB') * 1024 * 1024 - measureData())
+      logger.info({ vacuum: ran }, ran ? 'vacuum done' : 'vacuum skipped (not enough room in data/), WAL checkpointed')
     }, { ...opts, name: 'vacuum' }),
+    cron.schedule('50 3 * * *', () => logger.info({ removed: pruneIdleChats() }, 'idle chats pruned'), { ...opts, name: 'prune-chats' }),
   )
 }
 

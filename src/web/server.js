@@ -14,7 +14,7 @@ import { listChats, getChat, updateChat } from '../repos/chats.js'
 import { purgeChat, countByChat, recentMessages } from '../repos/messages.js'
 import { todayByStatus, countOkToday, usage as usageStats, recentCalls } from '../repos/aiCalls.js'
 import { listSchedules, getSchedule, createSchedule, updateSchedule, deleteSchedule } from '../repos/schedules.js'
-import { validateCron, refreshSchedule, runSchedule, nextRuns } from '../cron/scheduler.js'
+import { validateCron, refreshSchedule, runSchedule, nextRuns, minIntervalMin } from '../cron/scheduler.js'
 import { runAgent } from '../agent/runAgent.js'
 import { tracingEnabled } from '../agent/tracing.js'
 import { removeFile } from '../media/photos.js'
@@ -28,6 +28,7 @@ const idParam = (req) => decodeURIComponent(req.params.id)
 
 export function createApp() {
   const app = express()
+  if (config.trustProxy) app.set('trust proxy', 1) // one hop: Caddy
   app.disable('x-powered-by')
   app.use(express.json({ limit: '1mb' }))
   app.use((_req, res, next) => {
@@ -116,6 +117,7 @@ export function createApp() {
   api.post('/send', async (req, res) => {
     const { chatId, text } = req.body || {}
     if (!chatId || !text?.trim()) return bad(res, 'chatId and text are required')
+    if (text.length > 4000) return bad(res, 'Message too long (max 4000 characters)')
     try {
       await sendText(chatId, text.trim())
       res.json({ ok: true })
@@ -130,8 +132,9 @@ export function createApp() {
     if (!s.chat_id || !getChat(s.chat_id)) return 'Pick a chat'
     if (!['prompt', 'message'].includes(s.kind)) return 'kind must be prompt or message'
     if (!String(s.prompt || '').trim()) return s.kind === 'message' ? 'Message text is required' : 'Prompt is required'
+    if (String(s.prompt).length > 2000) return 'Keep it under 2000 characters'
     s.cron = String(s.cron || '').trim()
-    const err = validateCron(s.cron, settings.get('MIN_CRON_INTERVAL_MIN'))
+    const err = validateCron(s.cron, minIntervalMin())
     if (err) return err
     s.enabled = s.enabled === undefined ? 1 : s.enabled ? 1 : 0
     return s
@@ -140,7 +143,7 @@ export function createApp() {
     res.json(listSchedules().map((s) => ({ ...s, chat_name: getChat(s.chat_id)?.name || null, chat_enabled: !!getChat(s.chat_id)?.enabled, next: s.enabled ? nextRuns(s.cron, 3) : [] })))
   })
   api.post('/schedules/preview', (req, res) => {
-    const err = validateCron(req.body?.cron, settings.get('MIN_CRON_INTERVAL_MIN'))
+    const err = validateCron(req.body?.cron, minIntervalMin())
     res.json({ error: err, next: err ? [] : nextRuns(req.body.cron, 3) })
   })
   api.post('/schedules', (req, res) => {

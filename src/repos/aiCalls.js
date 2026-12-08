@@ -15,6 +15,23 @@ export function countOkToday(chatId) {
   return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND chat_id IS ? AND status = 'ok'").get(day, chatId).n
 }
 
+/**
+ * Calls today (IST) that count toward the caps: every run that got past the gate,
+ * failed or not (a failed Gemini/Cloudflare call can still cost quota). Only 'capped'
+ * rows are free. For one chat, or for all chats when chatId is omitted.
+ */
+export function countUsedToday(chatId) {
+  const day = dayKey()
+  if (chatId === undefined) return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND status != 'capped'").get(day).n
+  return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND chat_id IS ? AND status != 'capped'").get(day, chatId).n
+}
+
+/** Image generation attempts since 00:00 UTC (when Cloudflare's free Neurons reset), failed ones included. */
+export function countImagesTodayUtc(now = Date.now()) {
+  const since = Math.floor(now / 86400_000) * 86400
+  return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE ts >= ? AND kind = 'image' AND status != 'capped'").get(since).n
+}
+
 export function todayByStatus() {
   return getDb().prepare('SELECT status, COUNT(*) n FROM ai_calls WHERE day = ? GROUP BY status').all(dayKey())
 }

@@ -38,9 +38,10 @@ test('free-text image requests', () => {
     'give image of the above in a detailed flow diagram',
     'Hey can you give the flow diagamr image of this system design',
     'make an image of a friendly robot',
-    'send me a picture of a cat',
+    'draw me a picture of a dog',
     'ek photo banao of a sunset',
     'create a logo for my cafe',
+    'generate 3 images of cats',
   ]) assert.equal(looksLikeImageRequest(s), true, s)
   for (const s of [
     'what is in this image',
@@ -49,6 +50,13 @@ test('free-text image requests', () => {
     'can you read the text in this image',
     'make a plan for the trip',
     'what is the capital of France?',
+    // reviewer's false positives: about an existing photo, not a new one
+    'send me the photo from yesterday',
+    'can you make sense of this pic',
+    'show me the logo of google',
+    'give me tips for my profile picture',
+    'give me the photo you sent',
+    'make this photo smaller',
     '',
   ]) assert.equal(looksLikeImageRequest(s), false, s)
 })

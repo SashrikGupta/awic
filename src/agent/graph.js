@@ -11,6 +11,7 @@ import { readImage } from '../media/photos.js'
 import { buildContext, buildUserText } from './prompt.js'
 import { chatModel, withRetry, messageText, AgentError, AI_TIMEOUT_MS } from './llm.js'
 import { generateImage } from './image.js'
+import { countImagesTodayUtc } from '../repos/aiCalls.js'
 import { findImageRequest, looksLikeImageRequest } from '../whatsapp/trigger.js'
 
 const v = () => Annotation()
@@ -103,7 +104,8 @@ async function chat(state, config) {
   const usage = { input: res.usage_metadata?.input_tokens ?? null, output: res.usage_metadata?.output_tokens ?? null }
 
   const call = imagesOn && (res.tool_calls || []).find((c) => c.name === 'generate_image')
-  const imagePrompt = String(call?.args?.prompt || '').trim() || (forceImage ? String(state.prompt).trim() : '')
+  // no fallback to the raw prompt: if Gemini declines to make an image, its text answer stands
+  const imagePrompt = String(call?.args?.prompt || '').trim()
   if (imagePrompt) {
     return { mode: 'image', imagePrompt, imageCaption: String(call?.args?.caption || '').trim(), usage }
   }
@@ -114,8 +116,20 @@ async function chat(state, config) {
 }
 
 async function image(state) {
-  const out = await generateImage(state.imagePrompt)
-  return { imageFile: out.file, model: out.model, reply: (state.imageCaption || state.imagePrompt).slice(0, 200) }
+  // Daily image cap (UTC day, like Cloudflare's free Neurons), checked before any paid call.
+  // Its error counts as a normal call ('image_capped'), since Gemini may already have run.
+  const cap = settings.get('IMAGE_DAILY_CAP')
+  if (countImagesTodayUtc() >= cap) {
+    throw new AgentError('image_capped', `Daily image cap reached (${cap})`, { publicText: 'Daily image limit reached. Back after 05:30 IST!' })
+  }
+  try {
+    const out = await generateImage(state.imagePrompt.slice(0, 2000))
+    return { imageFile: out.file, model: out.model, reply: (state.imageCaption || state.imagePrompt).slice(0, 200) }
+  } catch (err) {
+    err.kind = 'image' // a failed attempt still counts toward the image cap
+    err.model = `image/${settings.get('IMAGE_PROVIDER')}`
+    throw err
+  }
 }
 
 export const agentGraph = new StateGraph(AgentState)

@@ -25,6 +25,31 @@ The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web 
 | Cloudflare with a real account: flux-1-schnell (2.5 s) and flux-2-klein-4b (8 s, multipart) both work; image delivered to the self-chat | OK |
 | Per-chat settings (Chats tab → click a chat): own trigger words + system prompt (empty = global), who can trigger, daily cap. DB migration 2 adds `trigger_words`, `system_prompt` | Unit-tested; migration ran on the real DB; a custom prompt changed the answer |
 | `docker compose build` (apt build tools installed, no timeouts) and `docker compose up -d` | Built in ~1 min; container `healthy`, `/healthz` 200, login 200, QR served, ~96 MB of the 512 MB cap, `data/` files owned by the host user |
+| Strict limits review (fixes below), `npm test` now 37 tests incl. `test/limits.test.js` | All pass. The reviewer's proof scripts after the fixes: 11 concurrent triggers with a cap of 2 → 2 calls (was 11); `data/` full → 0 Cloudflare calls (was 20); 1 h of trigger spam → 10 Gemini calls and 3 bot notices (was 240 / 240) |
+| Rebuilt container after the fixes | `healthy`; text answer and Cloudflare image both OK |
+| arm64 image (for Oracle A1) built with buildx/QEMU | Builds; better-sqlite3 and jimp load |
+| `terraform validate` on `infra/oci` (oracle/oci provider 9.15) | Valid. **Not yet planned/applied against a real tenancy** |
+
+### Limits review fixes (Dec 2026)
+
+- Daily caps count every non-`capped` call (errors and image calls too), and they're re-checked inside the one-at-a-time slot, so a burst can't overshoot.
+- New `IMAGE_DAILY_CAP` (default 50, UTC day) keeps Cloudflare's 10k free Neurons from running out. Every numeric setting has a min/max, and per-chat `daily_cap` is limited to 0–500.
+- Cooldown, cap and error notices go through `notice()`: once per window, at most 20 a day per chat. The busy reaction is limited the same way.
+- Prompts are cut at 2,000 chars (schedules 2,000, `/api/send` 4,000). The image node no longer falls back to the raw message.
+- Narrower plain-words image detection (MAKE verb + image noun; edits and questions about a photo are excluded).
+- Photo downloads: 60 s timeout, a streaming byte limit, disk space reserved before the download, at most 2 at once and 20 queued, and skipped for stale messages.
+- DB: `journal_size_limit` 64 MB; VACUUM only when there's 3× the db size free; WAL truncated after it. Disk guard only cleans `data/` when `data/` is a real share of the disk. The memory guard prunes expired gate entries instead of clearing all of them.
+- Idle disabled direct chats with no settings are pruned daily after 30 days.
+- The schedule minimum interval can't go below 60 min. Message-kind schedules count toward the caps.
+- WhatsApp: socket starts serialised, the old socket is closed before reconnecting, at most 3 fast restarts a minute, and a 1 s gap between any two sends. Per-chat send maps are bounded.
+- LangSmith: images are stripped from traced inputs; ingest memory is capped at 16 MB.
+- `TRUST_PROXY` env for running behind a reverse proxy (off by default).
+
+### Oracle Cloud deploy (Dec 2026)
+
+GCP's e2-micro is free but its external IPv4 costs about $3.65/month, so the deploy target moved to Oracle Always Free (A1, 2 OCPU / 12 GB). The files are `infra/oci/*.tf`, `infra/oci/cloud-init.sh`, `scripts/deploy-oci.sh` and `scripts/restore-oci.sh`; see the README. The setup has three parts:
+- **Guardrails**: a quota policy allows only Always Free compute and storage; a budget alerts at 0.01 of spend.
+- **Backups**: a nightly db snapshot plus the WhatsApp login go to Object Storage, in 7 rotating slots. Restore takes one command.
 
 ## Not verified yet (do these on the new device)
 
@@ -35,8 +60,9 @@ The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web 
 5. **Photos**: a photo in an enabled chat lands in `data/media/`, and `@awic what is this` as a reply to it describes it.
 6. ~~Image generation~~: done with Pollinations. The 30 s cooldown now answers "Too fast, wait N s" instead of a silent ⏳ reaction.
 7. **Groups**: sync groups, enable one in owner mode, check that a friend's trigger is ignored; then try "Everyone" mode.
-8. **Terraform**: `terraform init && terraform plan` (not run: terraform and gcloud weren't installed). Expect 1 × e2-micro, 30 GB pd-standard, IAP SSH rule, IAP + compute APIs.
-9. **Deploy**: `scripts/deploy.sh --with-data`, then the tunnel to the web page.
+8. **Oracle**: sign up (home region Mumbai/Hyderabad), upgrade to Pay As You Go, `terraform plan/apply` in `infra/oci`. Check that every quota statement is accepted. Only `zero compute-core quotas` is copied from Oracle's docs; the `compute-memory`, `block-storage`, `object-storage` and `vcn` lines follow the same documented syntax and quota names but are untested. Then confirm A1 capacity is available.
+9. **Deploy**: `scripts/deploy-oci.sh --with-data`, the tunnel to the web page, and the first backup (`/var/lib/awic/last-backup.json`). Then do a restore drill once: `scripts/restore-oci.sh --list`, then `scripts/restore-oci.sh`.
+10. After the first month: Billing → Cost analysis shows 0.00.
 
 ## Decisions taken (differences from the original spec)
 
@@ -59,12 +85,15 @@ The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web 
 - The project folder on the first laptop was inside OneDrive. If SQLite or the WhatsApp auth files hit "file busy" errors, set `DATA_DIR` outside OneDrive.
 - The Gemini free tier may have zero quota for image models; Pollinations is the likelier free image option.
 - Words like "imagine" route to image generation only when a provider is on. If that misfires in normal chat, change `IMAGE_TRIGGER_WORDS` (e.g. to just `/img`).
-- Open from the spec: when to move to a dedicated number; tunnel-only vs public web page; whether to delete the default VPC's open SSH rule.
+- Open from the spec: when to move to a dedicated number; tunnel-only vs public web page.
+- Oracle risks:
+  - OCI budgets only alert, once a day. The quotas block compute and storage beyond Always Free, but not every service; don't create things by hand in the Console.
+  - Oracle's docs don't say whether a reclaimed idle VM is stopped or deleted, or whether Pay As You Go accounts are exempt. The backups + `restore-oci.sh` cover the worst case.
+  - A1 capacity can be "out of host capacity" in a region.
 
 ## Next steps
 
-1. On the Docker-capable device: `git clone`, `npm install`, `npm test`, then `docker compose up --build` and work through the "Not verified" list above.
-2. Fix whatever the real WhatsApp/Gemini run turns up.
-3. Terraform plan → owner reviews → apply → `deploy.sh --with-data`.
+1. Oracle sign-up → Pay As You Go → `terraform apply` → `deploy-oci.sh --with-data` (see the "Not verified" items 8–10).
+2. LangSmith, photos and group checks from the "Not verified" list.
 
 See [README.md](README.md) for run and deploy instructions, and the spec document for the original plan.

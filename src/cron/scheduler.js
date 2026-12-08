@@ -5,12 +5,16 @@ import { TZ } from '../config.js'
 import { log } from '../log.js'
 import * as settings from '../settings.js'
 import { listSchedules, getSchedule, recordRun } from '../repos/schedules.js'
-import { isEnabled } from '../repos/chats.js'
+import { isEnabled, getChat } from '../repos/chats.js'
+import { logCall, countUsedToday } from '../repos/aiCalls.js'
 import { runAgent } from '../agent/runAgent.js'
 import { sendText } from '../whatsapp/send.js'
 
 const logger = log.child({ mod: 'cron' })
 const tasks = new Map() // schedule id -> task
+
+/** Shortest allowed gap between runs; the setting is clamped too, this is a second floor. */
+export const minIntervalMin = () => Math.max(60, settings.get('MIN_CRON_INTERVAL_MIN'))
 
 /** Returns an error string, or null when `expr` is a valid 5-field expression no more frequent than minMinutes. */
 export function validateCron(expr, minMinutes) {
@@ -49,11 +53,19 @@ export async function runSchedule(id) {
   if (!isEnabled(s.chat_id)) {
     status = 'skipped: chat disabled'
   } else if (s.kind === 'message') {
-    try {
-      await sendText(s.chat_id, s.prompt)
-      status = 'ok'
-    } catch (err) {
-      status = `error: ${err.message}`
+    // fixed messages use no AI, but they count against the same daily caps so a
+    // schedule (or "Run now") can never flood a chat
+    const chat = getChat(s.chat_id)
+    if (countUsedToday() >= settings.get('GLOBAL_DAILY_CAP') || countUsedToday(s.chat_id) >= chat.daily_cap) {
+      status = 'skipped: daily cap reached'
+    } else {
+      try {
+        await sendText(s.chat_id, s.prompt)
+        logCall({ chatId: s.chat_id, source: 'cron', kind: 'message', status: 'ok' })
+        status = 'ok'
+      } catch (err) {
+        status = `error: ${err.message}`
+      }
     }
   } else {
     const r = await runAgent({ source: 'cron', chatId: s.chat_id, prompt: s.prompt })
@@ -67,8 +79,10 @@ export async function runSchedule(id) {
 function register(s) {
   unregister(s.id)
   if (!s.enabled) return
-  if (validateCron(s.cron, 1)) {
-    logger.warn({ id: s.id, cron: s.cron }, 'invalid stored schedule skipped')
+  // same minimum as the API (never below 60 min), so an old or hand-edited row can't fire every minute
+  const err = validateCron(s.cron, minIntervalMin())
+  if (err) {
+    logger.warn({ id: s.id, cron: s.cron, err }, 'stored schedule not registered')
     return
   }
   const task = cron.schedule(s.cron, () => runSchedule(s.id).catch((err) => logger.error({ id: s.id, err: err.message }, 'schedule failed')), {

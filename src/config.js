@@ -16,6 +16,8 @@ export const config = {
   webHost: env.WEB_HOST || '127.0.0.1',
   webPort: Number(env.WEB_PORT || 3000),
   cookieSecure: env.COOKIE_SECURE === 'true',
+  // true only behind the Caddy proxy (public profile): login rate limits then use the real client IP
+  trustProxy: env.TRUST_PROXY === 'true',
   logLevel: env.LOG_LEVEL || 'info',
   seedChatIds: (env.SEED_CHAT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean),
 }

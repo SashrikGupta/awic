@@ -9,6 +9,11 @@ infra/terraform/*.tfstate
 infra/terraform/*.tfstate.*
 infra/terraform/terraform.tfvars
 infra/terraform/.terraform.lock.hcl
+infra/oci/.terraform/
+infra/oci/*.tfstate
+infra/oci/*.tfstate.*
+infra/oci/terraform.tfvars
+awic-restore.tgz
 
 # Claude local settings
 .claude/settings.local.json

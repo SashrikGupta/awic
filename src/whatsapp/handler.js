@@ -70,7 +70,10 @@ async function handleOne(m, upsertType, sock) {
     media_type: info.mediaType,
     quoted_id: info.quotedId,
   })
-  const photo = info.mediaType === 'image' && !isBot ? downloadPhoto(m, { ...info, chatId }, sock) : null
+  // backlog photos (older than the stale limit, e.g. after a reconnect) are not downloaded:
+  // their links have often expired, and fetching them all at once floods memory and WhatsApp
+  const freshPhoto = info.mediaType === 'image' && !isBot && !isStale(info.ts || nowSec(), nowSec(), settings.get('STALE_MESSAGE_SEC'))
+  const photo = freshPhoto ? downloadPhoto(m, { ...info, chatId }, sock) : null
 
   // 5. never answer ourselves
   if (isBot) return

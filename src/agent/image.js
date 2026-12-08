@@ -6,9 +6,33 @@ import crypto from 'node:crypto'
 import { config } from '../config.js'
 import * as settings from '../settings.js'
 import { AgentError } from './llm.js'
-import { reserve } from '../guard.js'
+import { reserve, release } from '../guard.js'
 
 const IMAGE_TIMEOUT_MS = 90_000
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // largest provider answer we accept (base64 JSON is ~1.4x the image)
+
+/** Reads a fetch body, refusing more than MAX_IMAGE_BYTES * 1.5 (declared or real). */
+async function readCapped(res, provider) {
+  const limit = MAX_IMAGE_BYTES * 1.5
+  const declared = Number(res.headers.get('content-length') || 0)
+  if (declared > limit) throw httpError(provider, res.status, `answer too large (${declared} bytes)`)
+  const chunks = []
+  let total = 0
+  for await (const chunk of res.body) {
+    total += chunk.length
+    if (total > limit) throw httpError(provider, res.status, 'answer too large')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+const readJson = async (res, provider) => {
+  try {
+    return JSON.parse((await readCapped(res, provider)).toString('utf8'))
+  } catch (err) {
+    if (/too large/.test(err.message)) throw err
+    return {}
+  }
+}
 
 function httpError(provider, status, body) {
   const err = new Error(`${provider} ${status}: ${String(body).slice(0, 300)}`)
@@ -25,10 +49,10 @@ async function pollinations(prompt) {
     headers: key ? { Authorization: `Bearer ${key}` } : {},
     signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
   })
-  if (!res.ok) throw httpError('Pollinations', res.status, await res.text().catch(() => ''))
+  if (!res.ok) throw httpError('Pollinations', res.status, (await readCapped(res, 'Pollinations').catch(() => Buffer.alloc(0))).toString('utf8'))
   const mimeType = (res.headers.get('content-type') || '').split(';')[0]
   if (!mimeType.startsWith('image/')) throw httpError('Pollinations', res.status, `unexpected content-type ${mimeType}`)
-  return { buffer: Buffer.from(await res.arrayBuffer()), mimeType, model: `pollinations/${model}` }
+  return { buffer: await readCapped(res, 'Pollinations'), mimeType, model: `pollinations/${model}` }
 }
 
 /**
@@ -63,9 +87,9 @@ async function cloudflare(prompt) {
   })
   const type = (res.headers.get('content-type') || '').split(';')[0]
   if (res.ok && type.startsWith('image/')) {
-    return { buffer: Buffer.from(await res.arrayBuffer()), mimeType: type, model: `cloudflare/${model}` }
+    return { buffer: await readCapped(res, 'Cloudflare'), mimeType: type, model: `cloudflare/${model}` }
   }
-  const json = await res.json().catch(() => ({}))
+  const json = await readJson(res, 'Cloudflare')
   if (!res.ok || json.success === false) {
     const msg = (json.errors || []).map((e) => `${e.code ?? ''} ${e.message ?? ''}`.trim()).join('; ') || JSON.stringify(json)
     // 429 or "daily free allocation" errors are mapped to rate_limited by toAgentError
@@ -92,7 +116,7 @@ async function gemini(prompt) {
     }),
     signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
   })
-  const body = await res.json().catch(() => ({}))
+  const body = await readJson(res, 'Gemini')
   if (!res.ok) throw httpError('Gemini', res.status, body?.error?.message || JSON.stringify(body))
   const parts = body?.candidates?.[0]?.content?.parts || []
   const img = parts.map((p) => p.inlineData || p.inline_data).find(Boolean)
@@ -103,22 +127,35 @@ async function gemini(prompt) {
   return { buffer: Buffer.from(img.data, 'base64'), mimeType: img.mimeType || img.mime_type || 'image/png', model }
 }
 
-/** Generates and stores an image. Returns { file (relative to DATA_DIR), mimeType, model, bytes }. */
+/**
+ * Generates and stores an image. Returns { file (relative to DATA_DIR), mimeType, model, bytes }.
+ * Room in data/ is reserved BEFORE the (possibly paid) provider call, so a full disk never
+ * wastes one; the reservation is trimmed to the real size afterwards.
+ */
 export async function generateImage(prompt) {
   const provider = settings.get('IMAGE_PROVIDER')
-  let out
-  if (provider === 'cloudflare') out = await cloudflare(prompt)
-  else if (provider === 'pollinations') out = await pollinations(prompt)
-  else if (provider === 'gemini') out = await gemini(prompt)
-  else throw new AgentError('error', 'Image generation is off', { publicText: 'Image generation is off. Turn it on in Settings.' })
-
-  if (!(await reserve(out.buffer.length))) {
+  if (!['cloudflare', 'pollinations', 'gemini'].includes(provider)) {
+    throw new AgentError('error', 'Image generation is off', { publicText: 'Image generation is off. Turn it on in Settings.' })
+  }
+  if (!(await reserve(MAX_IMAGE_BYTES))) {
     throw new AgentError('error', 'data/ storage budget is full', { publicText: 'Storage is full right now, try again later.' })
   }
-  const ext = out.mimeType.includes('png') ? 'png' : out.mimeType.includes('webp') ? 'webp' : 'jpg'
-  const rel = path.posix.join('generated', `${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`)
-  const abs = path.join(config.dataDir, rel)
-  fs.mkdirSync(path.dirname(abs), { recursive: true })
-  fs.writeFileSync(abs, out.buffer)
-  return { file: rel, mimeType: out.mimeType, model: out.model, bytes: out.buffer.length }
+  let written = 0
+  try {
+    let out
+    if (provider === 'cloudflare') out = await cloudflare(prompt)
+    else if (provider === 'pollinations') out = await pollinations(prompt)
+    else out = await gemini(prompt)
+    if (out.buffer.length > MAX_IMAGE_BYTES) throw new AgentError('error', `image too large (${out.buffer.length} bytes)`, { publicText: "Couldn't make that image." })
+
+    const ext = out.mimeType.includes('png') ? 'png' : out.mimeType.includes('webp') ? 'webp' : 'jpg'
+    const rel = path.posix.join('generated', `${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`)
+    const abs = path.join(config.dataDir, rel)
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    fs.writeFileSync(abs, out.buffer)
+    written = out.buffer.length
+    return { file: rel, mimeType: out.mimeType, model: out.model, bytes: out.buffer.length }
+  } finally {
+    release(MAX_IMAGE_BYTES - written)
+  }
 }

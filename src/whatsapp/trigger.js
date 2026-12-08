@@ -33,12 +33,21 @@ export function findImageRequest(prompt, words) {
   return null
 }
 
-const MAKE_VERB = String.raw`(make|draw|create|generate|give|send|show|paint|sketch|design|render|produce|bana|banao|bnao)`
-const IMAGE_NOUN = String.raw`(image|picture|pic|photo|drawing|illustration|diagram|flow ?chart|poster|logo|wallpaper|artwork|cartoon|meme|infographic|sticker)s?`
-const MAKE_IMAGE_RE = new RegExp(String.raw`\b${MAKE_VERB}\b.{0,60}\b${IMAGE_NOUN}\b|\b${IMAGE_NOUN}\b.{0,30}\b${MAKE_VERB}\b`, 'i')
-const ABOUT_IMAGE_RE = /\b(describe|explain|summar\w*|analy[sz]\w*|read|caption|translate|what('?s| is| are)|who|identify|ocr)\b/i
+// "Clear request for a NEW image": a making verb, an optional me/us, an optional article,
+// at most two more words, then an image noun ("make an image of …", "give the flow diagram
+// image …", "create a logo …"); or Hindi "photo banao". send/show/get are left out on purpose
+// ("send me the photo from yesterday" is not a request to generate one). Anything else is up
+// to Gemini, which can still call the tool on its own.
+const MAKE = String.raw`(?:make|draw|create|generate|give|paint|sketch|design|render|produce|imagine)`
+const NOUN = String.raw`(?:image|picture|pic|photo|drawing|illustration|diagram|flow ?chart|poster|logo|wallpaper|artwork|cartoon|meme|infographic|sticker)s?`
+const MAKE_IMAGE_RE = new RegExp(
+  String.raw`\b${MAKE}\s+(?:(?:me|us)\s+)?(?:(?:a|an|the|one|ek|some|my|this|that)\s+)?(?:[\w'-]+\s+){0,2}${NOUN}\b` +
+    String.raw`|\b${NOUN}\s+(?:[\w'-]+\s+)?(?:bana|banao|bnao|bana\s+do|banado)\b`,
+  'i',
+)
+const ABOUT_IMAGE_RE = /\b(describe|explain|summar\w*|analy[sz]\w*|read|caption|translate|what('?s| is| are)|who|identify|ocr|sense|tips?|edit|crop|resize|compress|sent|forward(ed)?|smaller|bigger|larger|brighter|darker|clearer|sharper)\b/i
 
-/** True when free text clearly asks for a new image ("can you give a diagram image of this"). */
+/** True when free text clearly asks for a new image ("can you give the flow diagram image of this"). */
 export function looksLikeImageRequest(text) {
   if (!text) return false
   return MAKE_IMAGE_RE.test(text) && !ABOUT_IMAGE_RE.test(text)

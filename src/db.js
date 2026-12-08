@@ -85,6 +85,7 @@ export function initDb(file) {
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
   db.pragma('busy_timeout = 5000')
+  db.pragma('journal_size_limit = 67108864') // the WAL file shrinks back to <= 64 MB after checkpoints
   const current = db.pragma('user_version', { simple: true })
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.transaction(() => {
@@ -93,6 +94,21 @@ export function initDb(file) {
     })()
   }
   return db
+}
+
+/**
+ * Checkpoint the WAL, then VACUUM only if there is room for it: VACUUM writes a full copy of
+ * the database into the WAL plus a temp file, so it needs about 2-3x the database size free.
+ * `roomBytes` is the space left in the data/ budget. Returns true when VACUUM ran.
+ */
+export function compactDb(roomBytes = Infinity) {
+  const d = getDb()
+  d.pragma('wal_checkpoint(TRUNCATE)')
+  const size = d.pragma('page_count', { simple: true }) * d.pragma('page_size', { simple: true })
+  if (size * 3 > roomBytes) return false
+  d.exec('VACUUM')
+  d.pragma('wal_checkpoint(TRUNCATE)')
+  return true
 }
 
 export function getDb() {

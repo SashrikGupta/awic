@@ -25,14 +25,31 @@ let handlers = {}
 let attempt = 0
 let reconnectTimer = null
 let stopping = false
+let startPromise = null
+const fastRestarts = [] // times of recent 'restart required' reconnects
 
 const authDir = () => path.join(config.dataDir, 'auth')
 
-export async function startSocket(h) {
+/**
+ * Start (or restart) the one WhatsApp connection. Concurrent calls (backoff timer + a
+ * dashboard "reconnect") share one start, and the previous socket is closed first, so two
+ * sessions on the same login can never run at once.
+ */
+export function startSocket(h) {
   if (h) handlers = h
+  if (!startPromise) startPromise = openSocket().finally(() => (startPromise = null))
+  return startPromise
+}
+
+async function openSocket() {
   stopping = false
   clearTimeout(reconnectTimer)
   wa.status = wa.status === 'starting' ? 'starting' : 'connecting'
+  const old = wa.sock
+  wa.sock = null // the old socket's close event now looks stale and is ignored
+  try {
+    old?.end(undefined)
+  } catch { /* already closed */ }
 
   const { state, saveCreds } = await useMultiFileAuthState(authDir())
   let version
@@ -102,7 +119,12 @@ export async function startSocket(h) {
         logger.error('Connection replaced: another AWIC instance is running with the same login. Not reconnecting.')
         return
       }
-      const delay = code === DisconnectReason.restartRequired ? 500 : Math.min(60_000, 2000 * 2 ** attempt)
+      // 'restart required' normally reconnects at once, but never more than 3 times a minute
+      const now = Date.now()
+      while (fastRestarts.length && now - fastRestarts[0] > 60_000) fastRestarts.shift()
+      const fast = code === DisconnectReason.restartRequired && fastRestarts.length < 3
+      if (fast) fastRestarts.push(now)
+      const delay = fast ? 500 : Math.min(60_000, 2000 * 2 ** attempt)
       attempt++
       wa.status = 'reconnecting'
       logger.warn({ code, delay }, 'WhatsApp connection closed, reconnecting')

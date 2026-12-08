@@ -1,12 +1,14 @@
 // Single entry point for every trigger (WhatsApp, cron, web). Order:
-// chat check -> cooldown -> chat cap -> global cap -> queue -> LangGraph agent -> send.
+// chat check -> caps -> cooldown -> queue -> caps again (inside the slot) -> LangGraph agent -> send.
+// Every run that gets past the gate is logged and counts toward the caps, failed or not.
+// Every notice the bot posts (too fast, limit, error) is rate-limited and has a daily budget per chat.
 import fs from 'node:fs'
 import path from 'node:path'
 import * as settings from '../settings.js'
 import { log } from '../log.js'
 import { config } from '../config.js'
 import { getChat, systemPromptFor } from '../repos/chats.js'
-import { logCall, countOkToday } from '../repos/aiCalls.js'
+import { logCall, countUsedToday } from '../repos/aiCalls.js'
 import { sendText, sendImage, react } from '../whatsapp/send.js'
 import { dayKey } from '../util/time.js'
 import { gate } from './gating.js'
@@ -15,6 +17,15 @@ import { toAgentError } from './llm.js'
 import { tracingCallbacks } from './tracing.js'
 
 const logger = log.child({ mod: 'agent' })
+
+export const MAX_PROMPT_CHARS = 2000
+export const NOTICES_PER_CHAT_PER_DAY = 20
+
+/** True when the chat (or, for the playground, the whole bot) has used up its calls today. */
+function capReached(chat, playground) {
+  if (countUsedToday() >= settings.get('GLOBAL_DAILY_CAP')) return true
+  return !playground && countUsedToday(chat.chat_id) >= chat.daily_cap
+}
 
 /**
  * @returns {Promise<{ status: 'ok'|'capped'|'cooldown'|'busy'|'rate_limited'|'blocked'|'error'|'disabled', text?: string, imageFile?: string, error?: string }>}
@@ -28,48 +39,59 @@ export async function runAgent({
   const chat = playground ? null : getChat(chatId)
   const deliver = !playground && (source !== 'web' || sendToChat)
   const quoted = source === 'whatsapp' ? triggerMsg : null
+  const day = dayKey()
+  const hour = Math.floor(Date.now() / 3600_000)
+  prompt = String(prompt ?? '').slice(0, MAX_PROMPT_CHARS)
 
-  // say(): send a short notice to the chat, never throwing
-  const say = async (text) => {
-    if (!deliver) return
+  // notice(): post a short notice at most once per `key`, within the chat's daily notice budget. Never throws.
+  const notice = async (key, text) => {
+    if (!deliver || !gate.once(key)) return
+    if (!gate.budget(`notices:${chatId}:${day}`, NOTICES_PER_CHAT_PER_DAY)) {
+      logger.info({ chatId, key }, 'notice budget for today used up, staying quiet')
+      return
+    }
     try {
       await sendText(chatId, text, quoted)
     } catch (err) {
       logger.warn({ chatId, err: err.message }, 'notice not sent')
     }
   }
+  const capped = async () => {
+    logCall({ chatId, userJid, source, status: 'capped' })
+    logger.info({ chatId, source }, 'daily cap reached, trigger skipped')
+    await notice(`cap:${chatId}:${day}`, 'Daily AI limit reached for this chat. Back tomorrow!')
+    return { status: 'capped', error: 'Daily cap reached' }
+  }
 
   // 1. chat check
   if (!playground && !chat?.enabled) return { status: 'disabled', error: 'Chat is not enabled' }
 
-  // 2. cooldown (WhatsApp only)
-  const wait = source === 'whatsapp' ? gate.cooldownLeft(userJid, settings.get('USER_COOLDOWN_SEC')) : 0
-  if (wait) {
-    logger.info({ chatId, userJid, wait }, 'cooldown: trigger skipped')
-    // one notice per user per cooldown window, so rapid retries don't spam the chat
-    const sec = settings.get('USER_COOLDOWN_SEC')
-    if (gate.once(`cd:${userJid}:${Math.floor(Date.now() / (sec * 1000))}`)) await say(`Too fast, wait ${wait} s and ask again.`)
-    return { status: 'cooldown' }
+  // 2. caps (checked again inside the slot, where it is race-free)
+  if (capReached(chat, playground)) return capped()
+
+  // 3. cooldown (WhatsApp only); a missing sender falls back to the chat so it never fails open
+  if (source === 'whatsapp') {
+    const who = userJid || chatId
+    const wait = gate.cooldownLeft(who, settings.get('USER_COOLDOWN_SEC'))
+    if (wait) {
+      logger.info({ chatId, userJid: who, wait }, 'cooldown: trigger skipped')
+      await notice(`cd:${who}:${hour}`, `Too fast, wait ${wait} s and ask again.`)
+      return { status: 'cooldown' }
+    }
   }
 
-  // 3-4. caps
-  const day = dayKey()
-  const capped = (!playground && countOkToday(chatId) >= chat.daily_cap) || countOkToday() >= settings.get('GLOBAL_DAILY_CAP')
-  if (capped) {
-    logCall({ chatId, userJid, source, status: 'capped' })
-    if (gate.once(`cap:${chatId}:${day}`)) await say('Daily AI limit reached for this chat. Back tomorrow!')
-    return { status: 'capped', error: 'Daily cap reached' }
-  }
-
-  // 5. queue: one AI call at a time
+  // 4. queue: one AI call at a time
   if (!(await gate.acquire())) {
     logger.info({ chatId, userJid }, 'busy: queue full, trigger skipped')
-    if (triggerMsg) await react(chatId, triggerMsg.key)
+    if (triggerMsg && gate.budget(`react:${chatId}:${day}`, NOTICES_PER_CHAT_PER_DAY)) await react(chatId, triggerMsg.key)
     return { status: 'busy', error: 'Queue full' }
   }
 
   let result
   try {
+    // 5. caps again: runs queued behind each other must not overshoot
+    if (capReached(chat, playground)) return await capped()
+
     // 6-8. LangGraph agent (context, image, Gemini), traced to LangSmith when enabled
     const out = await agentGraph.invoke(
       { source, chatId, prompt, senderName, quotedText, imagePath, imageNote, excludeId, systemPrompt: systemPromptFor(chat) },
@@ -86,11 +108,12 @@ export async function runAgent({
     result = { status: 'ok', text: out.reply, imageFile: out.imageFile || null }
   } catch (err) {
     const e = toAgentError(err)
-    logCall({ chatId, userJid, source, model: settings.get('GEMINI_MODEL'), status: e.status, error: e.message })
+    // failed runs count too ('capped' rows are the only free ones); image failures keep kind 'image'
+    logCall({ chatId, userJid, source, kind: err?.kind || 'text', model: err?.model || settings.get('GEMINI_MODEL'), status: e.status, error: e.message })
     logger.warn({ chatId, source, status: e.status, err: e.message.slice(0, 300) }, 'ai failed')
     result = { status: e.status, error: e.message }
-    const hour = Math.floor(Date.now() / 3600_000)
-    if (e.status !== 'rate_limited' || gate.once(`rl:${chatId}:${hour}`)) await say(e.publicText || 'Something went wrong, try again.')
+    const window = e.status === 'image_capped' ? day : hour
+    await notice(`err:${chatId}:${e.status}:${window}`, e.publicText || 'Something went wrong, try again.')
     return result
   } finally {
     gate.release()

@@ -22,19 +22,40 @@ function remember(id) {
 const tails = new Map() // chatId -> Promise
 const lastSendAt = new Map() // chatId -> ms
 
+export const GLOBAL_SEND_GAP_MS = 1000 // across all chats, so several schedules at once can't burst
+let globalTail = Promise.resolve()
+let lastAnySendAt = 0
+
+/** Runs `fn` after every earlier send (any chat) and at least GLOBAL_SEND_GAP_MS after the last one. */
+function throughGlobalGap(fn) {
+  const run = globalTail.then(async () => {
+    const wait = lastAnySendAt + GLOBAL_SEND_GAP_MS - Date.now()
+    if (wait > 0) await sleep(wait)
+    try {
+      return await fn()
+    } finally {
+      lastAnySendAt = Date.now()
+    }
+  })
+  globalTail = run.catch(() => {})
+  return run
+}
+
 function enqueue(chatId, fn) {
   const prev = tails.get(chatId) || Promise.resolve()
   const run = prev.then(async () => {
     const gap = settings.get('SEND_GAP_SEC') * 1000
     const wait = (lastSendAt.get(chatId) || 0) + gap - Date.now()
-    if (wait > 0) await sleep(wait)
+    if (wait > 0) await sleep(wait) // per-chat gap first, so one slow chat doesn't hold the others
     try {
-      return await fn()
+      return await throughGlobalGap(fn)
     } finally {
       lastSendAt.set(chatId, Date.now())
     }
   })
   tails.set(chatId, run.catch(() => {}))
+  if (tails.size > 5000) tails.clear() // bounded: an entry is only a settled promise
+  if (lastSendAt.size > 5000) lastSendAt.clear()
   return run
 }
 

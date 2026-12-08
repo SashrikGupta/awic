@@ -6,7 +6,7 @@ import path from 'node:path'
 import { config } from './config.js'
 import { log } from './log.js'
 import * as settings from './settings.js'
-import { getDb } from './db.js'
+import { getDb, compactDb } from './db.js'
 import { oldBatch, deleteRows } from './repos/messages.js'
 import { removeFile } from './media/photos.js'
 import { isEnabled } from './repos/chats.js'
@@ -101,13 +101,15 @@ function generatedFiles() {
   }
 }
 
-function compactDb() {
-  const db = getDb()
-  db.pragma('wal_checkpoint(TRUNCATE)')
-  db.exec('VACUUM')
+/** Compact the db only when VACUUM's temporary copies fit inside the data/ budget. */
+function compact() {
+  const ran = compactDb(budgetBytes() - usage.dataBytes)
+  if (!ran) logger.warn('VACUUM skipped: not enough room in data/ for its temporary copy (WAL checkpointed instead)')
 }
 
 let cleaning = false
+let lastDiskNotice = 0
+const DATA_SHARE_TO_CLEAN = 0.25 // data/ must be at least this share of used disk before history is deleted for disk space
 
 /**
  * Delete oldest data until under target. `reason` says why it ran.
@@ -140,11 +142,11 @@ export async function cleanup(reason, isOver) {
       deleteRows(batch.map((r) => r.rowid))
       rows += batch.length
       if (rows % 5000 === 0) {
-        compactDb()
+        compact()
         measureData()
       }
     }
-    if (rows) compactDb()
+    if (rows) compact()
     if (isOver()) getDb().prepare('DELETE FROM ai_calls WHERE ts < ?').run(Math.floor(Date.now() / 1000) - 7 * 86400)
     measureData()
     await measureDisk()
@@ -170,20 +172,40 @@ export async function checkDisk() {
   const disk = await measureDisk()
   const max = settings.get('DISK_MAX_PERCENT')
   if (disk && disk.percent > max) {
-    const targetUsed = disk.total * ((max - 5) / 100)
-    const startUsed = disk.used
-    const startData = usage.dataBytes
-    await cleanup(`VM disk reached ${disk.percent.toFixed(1)}% (limit ${max}%)`, () => startUsed - (startData - usage.dataBytes) > targetUsed && usage.dataBytes > 0)
+    // Only delete chat history when data/ is a real part of the problem. If something else
+    // filled the disk (Docker images, a deploy, logs), deleting history would not fix it:
+    // reserve() already refuses new photos/images while the disk is over the limit.
+    if (usage.dataBytes >= disk.used * DATA_SHARE_TO_CLEAN) {
+      const targetUsed = disk.total * ((max - 5) / 100)
+      const startUsed = disk.used
+      const startData = usage.dataBytes
+      await cleanup(`VM disk reached ${disk.percent.toFixed(1)}% (limit ${max}%)`, () => startUsed - (startData - usage.dataBytes) > targetUsed && usage.dataBytes > 0)
+    } else if (Date.now() - lastDiskNotice > 3600_000) {
+      lastDiskNotice = Date.now()
+      await notify(
+        'disk',
+        `VM disk at ${disk.percent.toFixed(1)}% (limit ${max}%), but data/ is only ${(usage.dataBytes / MB).toFixed(0)} MB, so chat history was NOT deleted. New photos and images are paused until there is room. Free space on the VM (e.g. docker system prune).`,
+      )
+    }
   }
 }
 
-/** Called before writing a file (photo, generated image). Returns false when there is no room. */
+/**
+ * Called before writing a file (photo, generated image). Returns false when there is no room:
+ * data/ would pass its budget, or (on the VM) the whole disk is already over DISK_MAX_PERCENT.
+ */
 export async function reserve(bytes) {
   const budget = budgetBytes()
   if (usage.dataBytes + bytes > budget * TRIGGER) await checkDisk()
   if (usage.dataBytes + bytes > budget) return false
+  if (usage.disk && usage.disk.percent > settings.get('DISK_MAX_PERCENT')) return false
   usage.dataBytes += bytes
   return true
+}
+
+/** Give back part of a reservation (the file turned out smaller, or was never written). */
+export function release(bytes) {
+  if (bytes > 0) usage.dataBytes = Math.max(0, usage.dataBytes - bytes)
 }
 
 // ---------- memory ----------
@@ -206,8 +228,7 @@ export async function checkMemory() {
   usage.memLimitBytes = limit
   usage.rssBytes = process.memoryUsage().rss
   if (usage.rssBytes > limit * 0.8) {
-    gate.lastByUser.clear()
-    gate.notices.clear()
+    gate.pruneExpired(settings.get('USER_COOLDOWN_SEC')) // keep live cooldowns and notice keys
     globalThis.gc?.()
     usage.rssBytes = process.memoryUsage().rss
     if (usage.rssBytes > limit * 0.95 && !restarting) {
