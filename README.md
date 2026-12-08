@@ -11,7 +11,7 @@ npm install
 npm start                 # or: npm run dev  (restarts on file changes)
 ```
 
-1. Open http://localhost:3000 and log in with password **1909204**.
+1. Open http://localhost:3000 and log in with password **19092004**.
 2. **Dashboard**: scan the QR with WhatsApp → Settings → Linked devices → Link a device. The QR is also printed in the terminal.
 3. **Settings → AI model**: paste your Gemini API key from https://aistudio.google.com. Use a project with **no billing linked**. Optionally edit the system prompt.
 4. **Chats**: turn on **⭐ You (self-chat)**. Groups show up after connecting; you can also press "Sync groups" or join one from an invite link.
@@ -45,6 +45,19 @@ The page is at http://localhost:3000 (bound to 127.0.0.1 only). All state lives 
 - Limits: 30 s per-user cooldown, 50 calls per chat per day, 200 calls per day overall, and one AI call at a time. All of these are editable.
 - Text and photos are stored, kept for 30 days. Video, audio, documents and stickers are recorded only as placeholders like `[video]`.
 
+## Per-chat settings
+
+On the **Chats** tab, click a chat's name (or **⚙ Settings**) to give that group its own:
+
+| Setting | Empty means |
+| --- | --- |
+| **Trigger words**, e.g. `@jarvis, hey jarvis` (they replace the global ones in that chat) | The global trigger words from Settings |
+| **System prompt**: personality, language, rules for that chat | The global system prompt |
+| **Who can trigger it**: Owner only / Everyone | — |
+| **AI calls per day** | — |
+
+The chat's prompt also applies to schedules that post into it and to Playground runs aimed at it. Chats with their own trigger or prompt show a ⚡ / 🧠 badge in the list. "Use global trigger + prompt" clears both.
+
 ## LangSmith tracing
 
 Settings → LangSmith tracing: paste the API key, set a project name, turn **Tracing on**. Every agent run (`route → context → chat` or `route → image`) shows up as a trace. No restart is needed.
@@ -52,8 +65,11 @@ Settings → LangSmith tracing: paste the API key, set a project name, turn **Tr
 ## Image generation
 
 Settings → Image generation → Provider:
-- **pollinations**: get a key at https://enter.pollinations.ai and paste it in. Model `flux` by default.
+- **cloudflare** (recommended): Workers AI. Paste your **account ID** and an **API token** with "Workers AI - Read" and "Workers AI - Edit" (Cloudflare dashboard → AI → Workers AI → "Use REST API" shows both). The free plan gives 10,000 Neurons a day, reset at 05:30 IST: about 57 images/day with `@cf/black-forest-labs/flux-1-schnell` (default), about 95 with `@cf/black-forest-labs/flux-2-klein-4b`. Past the allowance, requests fail until the reset and the bot says it hit the free limit.
+- **pollinations**: get a key at https://enter.pollinations.ai and paste it in. Model `flux` by default. Your balance is on that dashboard.
 - **gemini**: uses your Gemini key with `gemini-2.5-flash-image`. The free tier may have zero image quota.
+
+Ask in plain words: `@awic make an image of …`, `@awic give a diagram of this` (as a reply to a photo: Gemini describes the photo for the image model), or the short forms `@awic draw …` / `@awic imagine …` / `@awic /img …`. Questions *about* a photo ("what is in this image") get a text answer. Image models are poor at readable text, so diagrams come out approximate.
 
 ## Resource guard (≤ 50% of the e2-micro free tier)
 

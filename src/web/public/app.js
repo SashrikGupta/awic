@@ -70,12 +70,25 @@ $('#login-form').onsubmit = async (e) => {
   try {
     await api('/login', { method: 'POST', body: { password: $('#password').value } })
     $('#password').value = ''
+    setPasswordVisible(false)
     showApp()
   } catch (err) {
     $('#login-error').textContent = err.message
   }
 }
-$('#logout').onclick = async () => { await api('/logout', { method: 'POST', body: {} }).catch(() => {}); showLogin() }
+function setPasswordVisible(show) {
+  const btn = $('#pw-toggle')
+  $('#password').type = show ? 'text' : 'password'
+  btn.classList.toggle('on', show)
+  btn.setAttribute('aria-pressed', String(show))
+  btn.title = show ? 'Hide password' : 'Show password'
+  btn.setAttribute('aria-label', btn.title)
+}
+$('#pw-toggle').onclick = () => {
+  setPasswordVisible($('#password').type === 'password')
+  $('#password').focus()
+}
+$('#logout').onclick =async () => { await api('/logout', { method: 'POST', body: {} }).catch(() => {}); showLogin() }
 
 // ---------- tabs ----------
 function switchTab(tab) {
@@ -196,8 +209,8 @@ function paintChats() {
     ? list.map((c) => `
       <div class="chat ${c.enabled ? 'on' : ''}" data-id="${esc(c.chat_id)}">
         <label class="toggle" title="Enable / disable"><input type="checkbox" class="en" ${c.enabled ? 'checked' : ''} /><span></span></label>
-        <div style="min-width:0">
-          <div class="name">${c.is_self ? '⭐ ' : ''}${esc(chatLabel(c))} ${c.is_group ? '<span class="badge blue">group</span>' : '<span class="badge">direct</span>'}</div>
+        <div class="chat-main" style="min-width:0" title="Open this chat's settings">
+          <div class="name">${c.is_self ? '⭐ ' : ''}${esc(chatLabel(c))} ${c.is_group ? '<span class="badge blue">group</span>' : '<span class="badge">direct</span>'}${c.trigger_words ? ` <span class="badge green" title="Own trigger words">⚡ ${esc(c.trigger_words.split(', ')[0])}${c.trigger_words.includes(',') ? ' +' : ''}</span>` : ''}${c.system_prompt ? ' <span class="badge green" title="Own system prompt">🧠 own prompt</span>' : ''}</div>
           <div class="id">${esc(c.chat_id)} · ${c.messages} stored</div>
         </div>
         <div class="controls">
@@ -206,6 +219,7 @@ function paintChats() {
             <option value="all" ${c.mode === 'all' ? 'selected' : ''}>Everyone</option>
           </select>
           <input class="cap" type="number" min="0" value="${c.daily_cap}" title="Daily AI cap" />
+          <button class="btn small primary setup">⚙ Settings</button>
           <button class="btn small view">Messages</button>
           <button class="btn small send">Send</button>
           <button class="btn small danger purge">Purge</button>
@@ -236,7 +250,78 @@ function paintChats() {
     }
     $('.view', row).onclick = () => viewMessages(id)
     $('.send', row).onclick = () => sendPlain(id)
+    $('.setup', row).onclick = () => chatSettings(id)
+    $('.chat-main', row).onclick = () => chatSettings(id)
   }
+}
+
+// Per-chat settings: trigger words + system prompt (empty = global), who can trigger, daily cap.
+async function chatSettings(id) {
+  const c = state.chats.find((x) => x.chat_id === id)
+  if (!c) return
+  modal(`⚙ ${chatLabel(c)}`, '<div class="typing"><span></span><span></span><span></span></div>')
+  let globalWords = ''
+  let globalPrompt = ''
+  try {
+    state.settings = await api('/api/settings')
+    const known = Object.fromEntries(state.settings.known.map((k) => [k.key, k.value]))
+    globalWords = known.TRIGGER_WORDS || ''
+    globalPrompt = known.SYSTEM_PROMPT || ''
+  } catch (e) { toast(e.message, true) }
+
+  $('#modal-body').innerHTML = `
+    <form id="chat-settings" class="form chat-settings">
+      ${c.enabled ? '' : '<p class="notice">This chat is <b>off</b>. Turn it on in the list for these settings to take effect.</p>'}
+      <label>Trigger words
+        <input id="cs-words" value="${esc(c.trigger_words || '')}" placeholder="${esc(globalWords)}" autocomplete="off" />
+      </label>
+      <div class="help">Comma-separated, e.g. <code>@jarvis, hey jarvis</code>. Matched anywhere in a message, any case. Empty = the global ones: <code>${esc(globalWords)}</code></div>
+
+      <label>System prompt
+        <textarea id="cs-prompt" rows="9" placeholder="${esc(globalPrompt)}">${esc(c.system_prompt || '')}</textarea>
+      </label>
+      <div class="help row-help">
+        <span>How the bot behaves in this chat: personality, language, length, rules. Empty = the global prompt (shown faded).</span>
+        <button type="button" id="cs-copy" class="btn small ghost">Start from the global prompt</button>
+      </div>
+
+      <div class="cs-row">
+        <label>Who can trigger it
+          <select id="cs-mode">
+            <option value="owner" ${c.mode === 'owner' ? 'selected' : ''}>Owner only</option>
+            <option value="all" ${c.mode === 'all' ? 'selected' : ''}>Everyone</option>
+          </select>
+        </label>
+        <label>AI calls per day
+          <input id="cs-cap" type="number" min="0" value="${c.daily_cap}" />
+        </label>
+      </div>
+
+      <div class="cs-foot">
+        <button type="button" id="cs-reset" class="btn ghost">Use global trigger + prompt</button>
+        <button class="btn primary">Save</button>
+      </div>
+    </form>`
+
+  $('#cs-copy').onclick = () => { $('#cs-prompt').value = globalPrompt; $('#cs-prompt').focus() }
+  const save = (body, btn, msg) => busy(btn, async () => {
+    const updated = await api(`/api/chats/${enc(id)}`, { method: 'PATCH', body })
+    Object.assign(c, updated)
+    toast(msg)
+    $('#modal').classList.add('hidden')
+    paintChats()
+  })
+  $('#cs-reset').onclick = (e) => save({ trigger_words: '', system_prompt: '' }, e.target, 'Back to global trigger + prompt')
+  $('#chat-settings').onsubmit = (e) => {
+    e.preventDefault()
+    save({
+      trigger_words: $('#cs-words').value,
+      system_prompt: $('#cs-prompt').value,
+      mode: $('#cs-mode').value,
+      daily_cap: Number($('#cs-cap').value),
+    }, $('.cs-foot .primary'), `${chatLabel(c)} saved`)
+  }
+  $('#cs-words').focus()
 }
 $('#chat-search').oninput = paintChats
 $('#only-enabled').onchange = paintChats

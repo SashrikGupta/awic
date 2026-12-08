@@ -36,7 +36,30 @@ export function upsertChat(chatId, { name, isGroup, forceName = false } = {}) {
   return row
 }
 
-/** Change enabled / mode / daily_cap. Returns the updated row or an error string. */
+/** "@bob, Hey Bob ,,@bob" -> "@bob, Hey Bob" (trimmed, de-duplicated case-insensitively). */
+export function normalizeTriggerWords(value) {
+  const seen = new Set()
+  const out = []
+  for (const w of String(value ?? '').split(',').map((s) => s.trim().replace(/\s+/g, ' '))) {
+    if (!w || seen.has(w.toLowerCase())) continue
+    seen.add(w.toLowerCase())
+    out.push(w)
+  }
+  return out.join(', ')
+}
+
+/** This chat's trigger words, or the global TRIGGER_WORDS when it has none. */
+export function triggerWordsFor(chat) {
+  const own = normalizeTriggerWords(chat?.trigger_words)
+  return own ? own.split(', ') : settings.getList('TRIGGER_WORDS')
+}
+
+/** This chat's system prompt, or the global SYSTEM_PROMPT when it has none. */
+export function systemPromptFor(chat) {
+  return String(chat?.system_prompt || '').trim() || settings.get('SYSTEM_PROMPT')
+}
+
+/** Change enabled / mode / daily_cap / name / trigger_words / system_prompt. Returns the updated row or an error string. */
 export function updateChat(chatId, patch) {
   const row = cache.get(chatId)
   if (!row) return 'Unknown chat'
@@ -52,10 +75,21 @@ export function updateChat(chatId, patch) {
     next.daily_cap = cap
   }
   if (patch.name !== undefined) next.name = String(patch.name).slice(0, 200) || null
+  if (patch.trigger_words !== undefined) {
+    const words = normalizeTriggerWords(patch.trigger_words)
+    if (words.length > 500) return 'Trigger words are too long (max 500 characters)'
+    if (words && words.split(', ').some((w) => w.length < 2)) return 'Each trigger word needs at least 2 characters'
+    next.trigger_words = words || null
+  }
+  if (patch.system_prompt !== undefined) {
+    const prompt = String(patch.system_prompt ?? '').trim()
+    if (prompt.length > 8000) return 'System prompt is too long (max 8000 characters)'
+    next.system_prompt = prompt || null
+  }
   next.updated_at = nowSec()
   getDb()
-    .prepare('UPDATE chats SET enabled = ?, mode = ?, daily_cap = ?, name = ?, updated_at = ? WHERE chat_id = ?')
-    .run(next.enabled, next.mode, next.daily_cap, next.name, next.updated_at, chatId)
+    .prepare('UPDATE chats SET enabled = ?, mode = ?, daily_cap = ?, name = ?, trigger_words = ?, system_prompt = ?, updated_at = ? WHERE chat_id = ?')
+    .run(next.enabled, next.mode, next.daily_cap, next.name, next.trigger_words ?? null, next.system_prompt ?? null, next.updated_at, chatId)
   cache.set(chatId, next)
   return next
 }

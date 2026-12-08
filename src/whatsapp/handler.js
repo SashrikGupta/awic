@@ -2,7 +2,7 @@
 // extract -> allowlist -> save (+photo) -> own-message check -> trigger -> staleness -> owner -> dispatch
 import * as settings from '../settings.js'
 import { log } from '../log.js'
-import { getChat, upsertChat } from '../repos/chats.js'
+import { getChat, upsertChat, triggerWordsFor } from '../repos/chats.js'
 import { insertMessage, getMessage } from '../repos/messages.js'
 import { downloadPhoto } from '../media/photos.js'
 import { runAgent } from '../agent/runAgent.js'
@@ -77,7 +77,7 @@ async function handleOne(m, upsertType, sock) {
 
   // 6. trigger: words anywhere, a real @mention of the bot's number, or a reply to a bot message
   let prompt = null
-  const t = findTrigger(info.text, settings.getList('TRIGGER_WORDS'))
+  const t = findTrigger(info.text, triggerWordsFor(chat))
   if (t) prompt = t.prompt
   else if (!info.fromMe && mentionsBot(info.mentioned, wa.selfIds)) prompt = stripMentions(info.text, wa.selfIds)
   else if (settings.get('REPLY_TO_BOT_TRIGGERS') && info.quotedId && (sentIds.has(info.quotedId) || getMessage(chatId, info.quotedId)?.is_bot)) {

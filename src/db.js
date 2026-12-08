@@ -69,6 +69,11 @@ const MIGRATIONS = [
     updated_at  INTEGER NOT NULL
   );
   `,
+  // 2: per-chat trigger words and system prompt (NULL = use the global setting)
+  `
+  ALTER TABLE chats ADD COLUMN trigger_words TEXT;
+  ALTER TABLE chats ADD COLUMN system_prompt TEXT;
+  `,
 ]
 
 let db

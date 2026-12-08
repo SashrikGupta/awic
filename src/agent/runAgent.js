@@ -5,7 +5,7 @@ import path from 'node:path'
 import * as settings from '../settings.js'
 import { log } from '../log.js'
 import { config } from '../config.js'
-import { getChat } from '../repos/chats.js'
+import { getChat, systemPromptFor } from '../repos/chats.js'
 import { logCall, countOkToday } from '../repos/aiCalls.js'
 import { sendText, sendImage, react } from '../whatsapp/send.js'
 import { dayKey } from '../util/time.js'
@@ -43,8 +43,12 @@ export async function runAgent({
   if (!playground && !chat?.enabled) return { status: 'disabled', error: 'Chat is not enabled' }
 
   // 2. cooldown (WhatsApp only)
-  if (source === 'whatsapp' && !gate.cooldownOk(userJid, settings.get('USER_COOLDOWN_SEC'))) {
-    if (triggerMsg) await react(chatId, triggerMsg.key)
+  const wait = source === 'whatsapp' ? gate.cooldownLeft(userJid, settings.get('USER_COOLDOWN_SEC')) : 0
+  if (wait) {
+    logger.info({ chatId, userJid, wait }, 'cooldown: trigger skipped')
+    // one notice per user per cooldown window, so rapid retries don't spam the chat
+    const sec = settings.get('USER_COOLDOWN_SEC')
+    if (gate.once(`cd:${userJid}:${Math.floor(Date.now() / (sec * 1000))}`)) await say(`Too fast, wait ${wait} s and ask again.`)
     return { status: 'cooldown' }
   }
 
@@ -59,6 +63,7 @@ export async function runAgent({
 
   // 5. queue: one AI call at a time
   if (!(await gate.acquire())) {
+    logger.info({ chatId, userJid }, 'busy: queue full, trigger skipped')
     if (triggerMsg) await react(chatId, triggerMsg.key)
     return { status: 'busy', error: 'Queue full' }
   }
@@ -67,7 +72,7 @@ export async function runAgent({
   try {
     // 6-8. LangGraph agent (context, image, Gemini), traced to LangSmith when enabled
     const out = await agentGraph.invoke(
-      { source, chatId, prompt, senderName, quotedText, imagePath, imageNote, excludeId },
+      { source, chatId, prompt, senderName, quotedText, imagePath, imageNote, excludeId, systemPrompt: systemPromptFor(chat) },
       {
         callbacks: tracingCallbacks(),
         runName: `awic:${source}`,

@@ -33,7 +33,18 @@ export function findImageRequest(prompt, words) {
   return null
 }
 
-export const isStale = (tsSec, nowSec, maxAgeSec) => nowSec - tsSec > maxAgeSec
+const MAKE_VERB = String.raw`(make|draw|create|generate|give|send|show|paint|sketch|design|render|produce|bana|banao|bnao)`
+const IMAGE_NOUN = String.raw`(image|picture|pic|photo|drawing|illustration|diagram|flow ?chart|poster|logo|wallpaper|artwork|cartoon|meme|infographic|sticker)s?`
+const MAKE_IMAGE_RE = new RegExp(String.raw`\b${MAKE_VERB}\b.{0,60}\b${IMAGE_NOUN}\b|\b${IMAGE_NOUN}\b.{0,30}\b${MAKE_VERB}\b`, 'i')
+const ABOUT_IMAGE_RE = /\b(describe|explain|summar\w*|analy[sz]\w*|read|caption|translate|what('?s| is| are)|who|identify|ocr)\b/i
+
+/** True when free text clearly asks for a new image ("can you give a diagram image of this"). */
+export function looksLikeImageRequest(text) {
+  if (!text) return false
+  return MAKE_IMAGE_RE.test(text) && !ABOUT_IMAGE_RE.test(text)
+}
+
+export const isStale =(tsSec, nowSec, maxAgeSec) => nowSec - tsSec > maxAgeSec
 
 /**
  * Owner check for both phases:

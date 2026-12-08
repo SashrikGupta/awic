@@ -44,7 +44,7 @@ export function chatModel({ withThinking = true } = {}) {
 export function classifyError(err) {
   const msg = String(err?.message || err || '')
   const status = Number(err?.status ?? err?.response?.status ?? /\[(\d{3})[ \]]/.exec(msg)?.[1] ?? NaN)
-  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg)) return 'rate_limited'
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate.?limit|daily free allocation|neurons/i.test(msg)) return 'rate_limited'
   if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || /aborted|timed? ?out|timeout/i.test(msg)) return 'timeout'
   if (status >= 500 && status < 600) return 'server'
   if (/thinking/i.test(msg) && status === 400) return 'thinking'

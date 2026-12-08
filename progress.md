@@ -4,7 +4,7 @@ Last updated: 8 Dec 2026
 
 ## Where things stand
 
-The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web UI, cron, resource guard, Docker and Terraform. It runs with `npm start` and all automated tests pass. It has **not** yet been tested against a real WhatsApp account or a real Gemini key, and the Docker image has **not** been built successfully. Docker Desktop on the first laptop kept timing out.
+The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web UI, cron, resource guard, Docker and Terraform. It runs with `npm start` and all automated tests pass. The Docker image builds and runs on the second laptop (Linux). It has **not** yet been tested against a real WhatsApp account or a real Gemini key.
 
 ## Verified
 
@@ -16,15 +16,24 @@ The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web 
 | Settings API: secrets masked, custom keys, `DATA_BUDGET_MB` above 2048 rejected | OK |
 | Schedules: `*/5 * * * *` rejected (60-min minimum), `0 9 * * *` accepted, next run = 09:00 IST | OK |
 | Playground → LangGraph → LangChain → Gemini API (fake key, rejected by Google as expected, logged in `ai_calls`) | OK |
+| Second laptop (Linux, Docker Desktop 4.61): `npm ci && npm test` | 23/23 pass |
+| Real WhatsApp: QR scanned, self-chat enabled, `@awic Hello world` → one 🤖 reply; photo + question → Gemini described the photo | OK |
+| Real Gemini key (`gemini-2.5-flash-lite`) | OK |
+| Image generation via Pollinations (`flux`), sent to the self-chat with a thumbnail (needed `jimp`) | OK |
+| Plain-words image requests ("can you give a diagram image of this") → Gemini calls the `generate_image` tool (forced when the wording clearly asks for an image) | OK in the Playground and self-chat |
+| Cloudflare Workers AI image provider (JSON for flux-1-schnell, multipart for FLUX.2) | Unit-tested against a fake API; **not yet run with a real account** |
+| Cloudflare with a real account: flux-1-schnell (2.5 s) and flux-2-klein-4b (8 s, multipart) both work; image delivered to the self-chat | OK |
+| Per-chat settings (Chats tab → click a chat): own trigger words + system prompt (empty = global), who can trigger, daily cap. DB migration 2 adds `trigger_words`, `system_prompt` | Unit-tested; migration ran on the real DB; a custom prompt changed the answer |
+| `docker compose build` (apt build tools installed, no timeouts) and `docker compose up -d` | Built in ~1 min; container `healthy`, `/healthz` 200, login 200, QR served, ~96 MB of the 512 MB cap, `data/` files owned by the host user |
 
 ## Not verified yet (do these on the new device)
 
-1. **Docker build**: `docker compose up --build`. On the first laptop, Docker Hub pulls and `apt-get` inside the build kept timing out (a Docker Desktop network issue, not a code issue). The build-tools step in the `Dockerfile` is now optional because better-sqlite3 downloads a prebuilt binary.
-2. **Real WhatsApp**: scan the QR, enable the self-chat on the Chats tab, send `@awic bot hi`. Expect exactly one 🤖 reply and no loop.
-3. **Real Gemini key**: paste it in Settings → AI model. The default model is `gemini-2.5-flash-lite`; check AI Studio's free list.
+1. ~~Docker build~~: done on the second laptop (see above). Docker Desktop there first failed to start because VS Code used up the inotify watch limit (65536), so Desktop never created its socket ("CLI context watcher: no space left on device" in `~/.docker/desktop/log/host/com.docker.backend.log`). Fixed by raising `fs.inotify.max_user_watches` to 524288 in `/etc/sysctl.d/60-inotify.conf`. The account is a domain user, so for the native engine use `sudo gpasswd -a <user> docker`, not `usermod`.
+2. ~~Real WhatsApp~~ and 3. ~~real Gemini key~~: done (see above).
+3a. ~~Cloudflare images~~: done (see above).
 4. **LangSmith**: add a key in Settings, turn tracing on, check that the trace appears (`route → context → chat`).
 5. **Photos**: a photo in an enabled chat lands in `data/media/`, and `@awic what is this` as a reply to it describes it.
-6. **Image generation**: set a provider (Pollinations key from enter.pollinations.ai, or Gemini) and send `@awic bot imagine …`.
+6. ~~Image generation~~: done with Pollinations. The 30 s cooldown now answers "Too fast, wait N s" instead of a silent ⏳ reaction.
 7. **Groups**: sync groups, enable one in owner mode, check that a friend's trigger is ignored; then try "Everyone" mode.
 8. **Terraform**: `terraform init && terraform plan` (not run: terraform and gcloud weren't installed). Expect 1 × e2-micro, 30 GB pd-standard, IAP SSH rule, IAP + compute APIs.
 9. **Deploy**: `scripts/deploy.sh --with-data`, then the tunnel to the web page.
@@ -36,7 +45,7 @@ The whole local system is built in one pass: WhatsApp bot, LangGraph agent, web 
 | `/ai` prefix trigger | `@awic bot`, `@awicbot` or `@awic` anywhere in the message, case-insensitive; replying to a bot message also triggers it; a real @mention of the bot's number works on a dedicated number | Owner's request. Trigger words are editable in Settings |
 | `@google/genai` SDK | LangChain (`@langchain/google-genai`) + LangGraph, with LangSmith tracing | Owner's request, for LangSmith traces |
 | Keys, model, prompt, limits in `.env` | All in the SQLite `settings` table, edited on the web page | Owner's request. `.env` is optional (password, port, data dir) |
-| Password 20+ random chars | `1909204` (default, overridable with `WEB_PASSWORD`) | Owner's choice |
+| Password 20+ random chars | `19092004` (default, overridable with `WEB_PASSWORD`) | Owner's choice |
 | Schedules = AI prompt only | Two kinds: **AI prompt** or **fixed message** | Owner's request |
 | No image generation; `/img` local library | Library dropped; image generation through Pollinations or Gemini, off until configured | Owner's request |
 | "Links" | QR pairing in the UI, join a group from an invite link, editable API base URLs | Owner's request |

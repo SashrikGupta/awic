@@ -31,6 +31,53 @@ async function pollinations(prompt) {
   return { buffer: Buffer.from(await res.arrayBuffer()), mimeType, model: `pollinations/${model}` }
 }
 
+/**
+ * Cloudflare Workers AI. flux-1-schnell (and most models) take JSON; FLUX.2 models take
+ * multipart form fields. The answer is JSON ({ result: { image: base64 } }) or, for some
+ * models, raw image bytes.
+ */
+async function cloudflare(prompt) {
+  const account = String(settings.get('CLOUDFLARE_ACCOUNT_ID') || '').trim()
+  const token = String(settings.get('CLOUDFLARE_API_TOKEN') || '').trim()
+  if (!account || !token) {
+    throw new AgentError('error', 'Cloudflare account ID or API token missing', { publicText: 'Image generation is not set up yet.' })
+  }
+  const base = settings.get('CLOUDFLARE_BASE_URL').replace(/\/+$/, '')
+  const model = String(settings.get('CLOUDFLARE_IMAGE_MODEL')).trim().replace(/^\/+/, '')
+  const text = prompt.slice(0, 2048) // flux-1-schnell maxLength
+
+  let body
+  if (/flux-2/i.test(model)) {
+    body = new FormData()
+    body.append('prompt', text)
+    body.append('width', '1024')
+    body.append('height', '1024')
+  } else {
+    body = JSON.stringify({ prompt: text })
+  }
+  const res = await fetch(`${base}/accounts/${encodeURIComponent(account)}/ai/run/${model}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, ...(typeof body === 'string' ? { 'content-type': 'application/json' } : {}) },
+    body,
+    signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+  })
+  const type = (res.headers.get('content-type') || '').split(';')[0]
+  if (res.ok && type.startsWith('image/')) {
+    return { buffer: Buffer.from(await res.arrayBuffer()), mimeType: type, model: `cloudflare/${model}` }
+  }
+  const json = await res.json().catch(() => ({}))
+  if (!res.ok || json.success === false) {
+    const msg = (json.errors || []).map((e) => `${e.code ?? ''} ${e.message ?? ''}`.trim()).join('; ') || JSON.stringify(json)
+    // 429 or "daily free allocation" errors are mapped to rate_limited by toAgentError
+    throw httpError('Cloudflare', res.status, msg)
+  }
+  const b64 = json.result?.image ?? json.image
+  if (!b64) throw new AgentError('blocked', 'Cloudflare: no image returned', { publicText: "Couldn't make that image." })
+  const buffer = Buffer.from(b64, 'base64')
+  const mimeType = buffer[0] === 0x89 ? 'image/png' : buffer[0] === 0x52 ? 'image/webp' : 'image/jpeg'
+  return { buffer, mimeType, model: `cloudflare/${model}` }
+}
+
 async function gemini(prompt) {
   const key = settings.get('GEMINI_API_KEY')
   if (!key) throw new AgentError('error', 'No Gemini API key set', { publicText: 'Image generation is not set up yet.' })
@@ -60,7 +107,8 @@ async function gemini(prompt) {
 export async function generateImage(prompt) {
   const provider = settings.get('IMAGE_PROVIDER')
   let out
-  if (provider === 'pollinations') out = await pollinations(prompt)
+  if (provider === 'cloudflare') out = await cloudflare(prompt)
+  else if (provider === 'pollinations') out = await pollinations(prompt)
   else if (provider === 'gemini') out = await gemini(prompt)
   else throw new AgentError('error', 'Image generation is off', { publicText: 'Image generation is off. Turn it on in Settings.' })
 

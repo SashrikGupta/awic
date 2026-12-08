@@ -11,15 +11,19 @@ export class Gate {
     this.notices = new Set()
   }
 
-  /** One request per user per `sec`. Records the request when allowed. */
-  cooldownOk(userJid, sec) {
-    if (!sec || !userJid) return true
+  /** One request per user per `sec`. Returns 0 and records the request when allowed, else whole seconds left. */
+  cooldownLeft(userJid, sec) {
+    if (!sec || !userJid) return 0
     const t = this.now()
     const last = this.lastByUser.get(userJid)
-    if (last !== undefined && t - last < sec * 1000) return false
+    if (last !== undefined && t - last < sec * 1000) return Math.ceil((sec * 1000 - (t - last)) / 1000)
     this.lastByUser.set(userJid, t)
     if (this.lastByUser.size > 5000) this.lastByUser.clear()
-    return true
+    return 0
+  }
+
+  cooldownOk(userJid, sec) {
+    return this.cooldownLeft(userJid, sec) === 0
   }
 
   /** Waits for the single AI slot. Returns false (busy) when the queue is full. */

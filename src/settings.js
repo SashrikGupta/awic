@@ -26,8 +26,12 @@ export const SCHEMA = [
   { key: 'LANGSMITH_ENDPOINT', group: 'LangSmith tracing', label: 'Endpoint', type: 'url', default: 'https://api.smith.langchain.com', help: 'EU: https://eu.api.smith.langchain.com' },
 
   // Images
-  { key: 'IMAGE_PROVIDER', group: 'Image generation', label: 'Provider', type: 'select', options: ['off', 'pollinations', 'gemini'], default: 'off' },
+  { key: 'IMAGE_PROVIDER', group: 'Image generation', label: 'Provider', type: 'select', options: ['off', 'cloudflare', 'pollinations', 'gemini'], default: 'off' },
   { key: 'IMAGE_TRIGGER_WORDS', group: 'Image generation', label: 'Image words', type: 'text', default: 'imagine, draw, /img', help: 'When a provider is on, "@awic bot imagine a cat on a bike" generates an image.' },
+  { key: 'CLOUDFLARE_ACCOUNT_ID', group: 'Image generation', label: 'Cloudflare account ID', type: 'text', default: '', help: 'Cloudflare dashboard → Workers AI → "Use REST API" shows it.' },
+  { key: 'CLOUDFLARE_API_TOKEN', group: 'Image generation', label: 'Cloudflare API token', type: 'secret', help: 'Token with "Workers AI - Read" and "Workers AI - Edit" (the Workers AI template). Free: 10,000 Neurons/day, resets 05:30 IST.' },
+  { key: 'CLOUDFLARE_IMAGE_MODEL', group: 'Image generation', label: 'Cloudflare image model', type: 'text', default: '@cf/black-forest-labs/flux-1-schnell', help: 'flux-1-schnell ≈ 57+ free images/day. @cf/black-forest-labs/flux-2-klein-4b ≈ 95/day, better quality.' },
+  { key: 'CLOUDFLARE_BASE_URL', group: 'Image generation', label: 'Cloudflare API base URL', type: 'url', default: 'https://api.cloudflare.com/client/v4' },
   { key: 'POLLINATIONS_API_KEY', group: 'Image generation', label: 'Pollinations key', type: 'secret', help: 'Free key from enter.pollinations.ai' },
   { key: 'POLLINATIONS_BASE_URL', group: 'Image generation', label: 'Pollinations base URL', type: 'url', default: 'https://gen.pollinations.ai' },
   { key: 'POLLINATIONS_MODEL', group: 'Image generation', label: 'Pollinations model', type: 'text', default: 'flux' },

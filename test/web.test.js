@@ -33,7 +33,7 @@ test('api routes need a session', async () => {
 })
 
 test('login works, cookie grants access, non-JSON writes are refused', async () => {
-  const r = await post('/login', { password: '1909204' })
+  const r = await post('/login', { password: '19092004' })
   assert.equal(r.status, 200)
   const cookie = r.headers.get('set-cookie').split(';')[0]
   assert.match(r.headers.get('set-cookie'), /HttpOnly/)

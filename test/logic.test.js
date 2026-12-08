@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findTrigger, findImageRequest, isStale, isOwner, mentionsBot, stripMentions } from '../src/whatsapp/trigger.js'
+import { findTrigger, findImageRequest, looksLikeImageRequest, isStale, isOwner, mentionsBot, stripMentions } from '../src/whatsapp/trigger.js'
 import { extract } from '../src/whatsapp/extract.js'
 import { buildContext, formatRow } from '../src/agent/prompt.js'
 import { Gate } from '../src/agent/gating.js'
@@ -31,6 +31,26 @@ test('image request words', () => {
   assert.equal(findImageRequest('/img dragon', w), 'dragon')
   assert.equal(findImageRequest('can you imagine that', w), null)
   assert.equal(findImageRequest('imagination is great', w), null)
+})
+
+test('free-text image requests', () => {
+  for (const s of [
+    'give image of the above in a detailed flow diagram',
+    'Hey can you give the flow diagamr image of this system design',
+    'make an image of a friendly robot',
+    'send me a picture of a cat',
+    'ek photo banao of a sunset',
+    'create a logo for my cafe',
+  ]) assert.equal(looksLikeImageRequest(s), true, s)
+  for (const s of [
+    'what is in this image',
+    'describe this photo please',
+    'give me a summary of this picture',
+    'can you read the text in this image',
+    'make a plan for the trip',
+    'what is the capital of France?',
+    '',
+  ]) assert.equal(looksLikeImageRequest(s), false, s)
 })
 
 test('staleness boundary', () => {
@@ -117,6 +137,8 @@ test('gating: cooldown with a fake clock', () => {
   t = 30_000
   assert.equal(g.cooldownOk('u1', 30), true)
   assert.equal(g.cooldownOk('u1', 0), true)
+  t = 41_000
+  assert.equal(g.cooldownLeft('u1', 30), 19) // last allowed at 30 s; 19 s to go
 })
 
 test('gating: one at a time, bounded queue', async () => {

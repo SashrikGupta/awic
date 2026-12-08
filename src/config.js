@@ -11,7 +11,7 @@ const env = process.env
 export const TZ = 'Asia/Kolkata'
 
 export const config = {
-  webPassword: env.WEB_PASSWORD || '1909204',
+  webPassword: env.WEB_PASSWORD || '19092004',
   dataDir: path.resolve(env.DATA_DIR || './data'),
   webHost: env.WEB_HOST || '127.0.0.1',
   webPort: Number(env.WEB_PORT || 3000),

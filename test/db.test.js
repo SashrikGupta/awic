@@ -2,7 +2,7 @@ import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { initDb } from '../src/db.js'
 import * as settings from '../src/settings.js'
-import { loadChats, upsertChat, updateChat, getChat, isEnabled } from '../src/repos/chats.js'
+import { loadChats, upsertChat, updateChat, getChat, isEnabled, triggerWordsFor, systemPromptFor, normalizeTriggerWords } from '../src/repos/chats.js'
 import { insertMessage, recentMessages, saveBotMessage, getMessage } from '../src/repos/messages.js'
 import { logCall, countOkToday } from '../src/repos/aiCalls.js'
 import { runRetention } from '../src/cron/maintenance.js'
@@ -66,4 +66,29 @@ test('retention deletes rows older than RETENTION_DAYS', () => {
   assert.ok(deleted >= 1)
   assert.equal(getMessage('1@g.us', 'old'), undefined)
   assert.ok(getMessage('1@g.us', 'new'))
+})
+
+test('per-chat trigger words and system prompt, with global fallback', () => {
+  upsertChat('2@g.us', { name: 'Team', isGroup: true })
+  let c = getChat('2@g.us')
+  assert.deepEqual(triggerWordsFor(c), settings.getList('TRIGGER_WORDS'))
+  assert.equal(systemPromptFor(c), settings.get('SYSTEM_PROMPT'))
+
+  c = updateChat('2@g.us', { trigger_words: ' @jarvis ,, Hey  Jarvis, @JARVIS ', system_prompt: '  Talk like a pirate.  ' })
+  assert.equal(c.trigger_words, '@jarvis, Hey Jarvis')
+  assert.deepEqual(triggerWordsFor(c), ['@jarvis', 'Hey Jarvis'])
+  assert.equal(systemPromptFor(c), 'Talk like a pirate.')
+
+  loadChats() // survives a reload from SQLite
+  assert.equal(getChat('2@g.us').trigger_words, '@jarvis, Hey Jarvis')
+  assert.equal(getChat('2@g.us').system_prompt, 'Talk like a pirate.')
+
+  assert.equal(updateChat('2@g.us', { trigger_words: '@j, x' }), 'Each trigger word needs at least 2 characters')
+  assert.match(updateChat('2@g.us', { system_prompt: 'x'.repeat(8001) }), /too long/)
+
+  c = updateChat('2@g.us', { trigger_words: '', system_prompt: '   ' }) // empty = back to global
+  assert.equal(c.trigger_words, null)
+  assert.equal(c.system_prompt, null)
+  assert.deepEqual(triggerWordsFor(c), settings.getList('TRIGGER_WORDS'))
+  assert.equal(normalizeTriggerWords('a1, A1 , b2'), 'a1, b2')
 })
