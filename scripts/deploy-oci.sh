@@ -34,8 +34,23 @@ echo "→ VM settings: disk guard on (persisted in ~/awic/.env), backup URL (roo
 "${SSH[@]}" 'cd ~/awic && touch .env && sed -i "/^HOST_DISK_GUARD=/d" .env && echo HOST_DISK_GUARD=true >> .env'
 printf "BACKUP_URL='%s'\n" "$BACKUP_URL" | "${SSH[@]}" 'sudo install -m 600 -o root -g root /dev/stdin /etc/awic/backup.env'
 
-echo "→ Building (arm64, on the VM) and starting"
-"${SSH[@]}" 'cd ~/awic && mkdir -p data && sudo chown -R 1000:1000 data && sudo docker compose up -d --build && sudo docker image prune -f >/dev/null'
+REMOTE_ARCH=$("${SSH[@]}" 'uname -m')
+REMOTE_MB=$("${SSH[@]}" "awk '/MemTotal/ {print int(\$2/1024)}' /proc/meminfo")
+if [ "$REMOTE_MB" -lt 2048 ]; then
+  # 1 GB micro VM: building there (npm + native better-sqlite3) would crawl or run out of
+  # memory, so build here and ship the image. Needs the same CPU architecture.
+  if [ "$REMOTE_ARCH" != "$(uname -m)" ]; then
+    echo "VM is $REMOTE_ARCH with ${REMOTE_MB} MB RAM; this laptop is $(uname -m). Can't build here for it." >&2
+    exit 1
+  fi
+  echo "→ Small VM (${REMOTE_MB} MB): building the image here and shipping it"
+  docker compose build bot
+  docker save awic:latest | gzip -1 | "${SSH[@]}" 'gunzip | sudo docker load'
+  "${SSH[@]}" 'cd ~/awic && mkdir -p data && sudo chown -R 1000:1000 data && sudo docker compose up -d --no-build && sudo docker image prune -f >/dev/null'
+else
+  echo "→ Building ($REMOTE_ARCH, on the VM) and starting"
+  "${SSH[@]}" 'cd ~/awic && mkdir -p data && sudo chown -R 1000:1000 data && sudo docker compose up -d --build && sudo docker image prune -f >/dev/null'
+fi
 
 echo "→ First backup"
 "${SSH[@]}" 'sleep 20; sudo systemctl start awic-backup.service && cat /var/lib/awic/last-backup.json' \

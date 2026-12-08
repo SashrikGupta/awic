@@ -1,28 +1,32 @@
-# One Always Free Ampere A1 VM (Ubuntu 24.04, arm64) in a small public subnet.
+# One Always Free VM (Ubuntu 24.04) in a small public subnet: either an Ampere A1
+# (arm64, up to 2 OCPU / 12 GB; scarce on Free Tier accounts) or an AMD E2.1.Micro
+# (x86_64, 1/8 OCPU / 1 GB; usually available). Pick with vm_shape.
 # Inbound: SSH from your IP only. The dashboard is reached through an SSH tunnel.
 # Everything here is in Oracle's Always Free set (VCN, internet gateway, public IP on
-# the VM, A1 compute within 2 OCPU / 12 GB, boot volume within 200 GB).
+# the VM, the VM itself, boot volume within 200 GB).
 
 locals {
   compartment = var.compartment_ocid != "" ? var.compartment_ocid : var.tenancy_ocid
+  is_a1       = var.vm_shape == "VM.Standard.A1.Flex"
 }
 
 data "oci_identity_availability_domains" "ads" {
   compartment_id = var.tenancy_ocid
 }
 
-# Newest Canonical Ubuntu 24.04 build for A1 (aarch64). Only read at create time:
-# lifecycle.ignore_changes below stops a new image from ever replacing the VM.
+# Newest Canonical Ubuntu 24.04 build for the shape (aarch64 for A1, x86_64 for micro).
+# Only read at create time: lifecycle.ignore_changes below stops a new image from ever
+# replacing the VM.
 data "oci_core_images" "ubuntu" {
   compartment_id           = local.compartment
   operating_system         = "Canonical Ubuntu"
   operating_system_version = "24.04"
-  shape                    = "VM.Standard.A1.Flex"
+  shape                    = var.vm_shape
   sort_by                  = "TIMECREATED"
   sort_order               = "DESC"
   filter {
     name   = "display_name"
-    values = [".*aarch64.*"]
+    values = [local.is_a1 ? ".*aarch64.*" : "^Canonical-Ubuntu-24\\.04-\\d{4}\\..*"]
     regex  = true
   }
 }
@@ -98,11 +102,15 @@ resource "oci_core_instance" "awic" {
   compartment_id      = local.compartment
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[var.availability_domain_index].name
   display_name        = "awic"
-  shape               = "VM.Standard.A1.Flex"
+  shape               = var.vm_shape
 
-  shape_config {
-    ocpus         = var.ocpus
-    memory_in_gbs = var.memory_gb
+  # A1 is a flexible shape (size chosen here); E2.1.Micro has a fixed size.
+  dynamic "shape_config" {
+    for_each = local.is_a1 ? [1] : []
+    content {
+      ocpus         = var.ocpus
+      memory_in_gbs = var.memory_gb
+    }
   }
 
   source_details {

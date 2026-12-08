@@ -5,6 +5,15 @@ set -euo pipefail
 
 timedatectl set-timezone Asia/Kolkata || true
 
+# ---- swap on small VMs (E2.1.Micro has 1 GB): keeps apt/Docker/the OS from OOM-killing.
+#      The bot container itself is capped with no swap (docker-compose memswap_limit).
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$MEM_MB" -lt 2048 ] && ! swapon --show | grep -q /swapfile; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  sysctl -w vm.swappiness=10 && echo 'vm.swappiness=10' > /etc/sysctl.d/60-awic-swap.conf
+fi
+
 # ---- small journal ----
 mkdir -p /etc/systemd/journald.conf.d
 cat > /etc/systemd/journald.conf.d/awic.conf <<'EOF'
@@ -89,7 +98,10 @@ await db.backup('/app/data/.backup/awic.db')
 db.close()"
 TMP=$(mktemp /tmp/awic-backup.XXXXXX.tgz)
 trap 'rm -f "$TMP"; rm -rf "$APP/data/.backup"' EXIT
-tar -czf "$TMP" -C "$APP/data" .backup/awic.db auth
+# WhatsApp rewrites auth/ constantly, which makes tar fail ("file changed as we read it"):
+# archive a copy taken a moment earlier instead (same layout in the archive: auth/ at the top).
+cp -a "$APP/data/auth" "$APP/data/.backup/auth"
+tar -czf "$TMP" -C "$APP/data" .backup/awic.db -C "$APP/data/.backup" auth
 SIZE_MB=$(( $(stat -c %s "$TMP") / 1048576 ))
 if [ "$SIZE_MB" -gt "$MAX_MB" ]; then
   echo "backup is ${SIZE_MB} MB (> ${MAX_MB} MB), not uploaded" >&2; exit 1

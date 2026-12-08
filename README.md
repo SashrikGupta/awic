@@ -83,7 +83,7 @@ Every cleanup or memory event shows on the Dashboard, goes to your WhatsApp self
 
 ## Deploy to Oracle Cloud (Always Free, recommended)
 
-One Ampere A1 VM (2 OCPU, 12 GB RAM, arm64, Ubuntu 24.04) with a 50 GB boot volume and a public IP. Only SSH from your own IP is open, and the web page is reached through an SSH tunnel. All of it is inside Oracle's Always Free allowance.
+One VM (Ubuntu 24.04) with a 50 GB boot volume and a public IP. It is either an Ampere A1 (2 OCPU, 12 GB RAM, arm64) or, when A1 has no capacity, an AMD E2.1.Micro (1/8 OCPU, 1 GB RAM, x86_64). Only SSH from your own IP is open, and the web page is reached through an SSH tunnel. All of it is inside Oracle's Always Free allowance.
 
 ### 1. Account (once)
 
@@ -104,7 +104,10 @@ terraform plan        # expect: 1 A1.Flex VM, VCN + subnet, quota policy, budget
 terraform apply
 ```
 
-If apply fails with **"Out of host capacity"**, A1 is full in that availability domain. Retry later, set `availability_domain_index`, or start smaller (`ocpus = 1`, `memory_gb = 6`).
+If apply fails with **"Out of host capacity"**, A1 is full. On Free Tier accounts this is the norm (Mumbai, Dec 2026: every attempt failed). You have three ways out:
+- `scripts/oci-retry.sh` retries every 3 min, alternating 2/12 and 1/6.
+- Upgrade to Pay As You Go.
+- Use the small AMD VM instead: set `vm_shape = "VM.Standard.E2.1.Micro"` in `terraform.tfvars` and apply. It is also Always Free and was created at once. It has 1/8 OCPU and 1 GB RAM, so cloud-init adds 2 GB of swap and `deploy-oci.sh` builds the image on your laptop and ships it, which needs an x86_64 laptop.
 
 ### 3. Ship the bot
 

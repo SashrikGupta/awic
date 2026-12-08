@@ -24,7 +24,18 @@ variable "compartment_ocid" {
   description = "Where the VM, network and bucket go. Empty = the root compartment (the tenancy)."
 }
 
-# ---------- VM (Always Free: Ampere A1 up to 2 OCPU + 12 GB in total) ----------
+# ---------- VM ----------
+variable "vm_shape" {
+  type        = string
+  default     = "VM.Standard.A1.Flex"
+  description = "VM.Standard.A1.Flex (arm64, 2 OCPU / 12 GB, often 'Out of host capacity' on Free Tier) or VM.Standard.E2.1.Micro (x86_64, 1/8 OCPU / 1 GB, usually available)."
+  validation {
+    condition     = contains(["VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"], var.vm_shape)
+    error_message = "Only the two Always Free shapes: VM.Standard.A1.Flex or VM.Standard.E2.1.Micro."
+  }
+}
+
+# Always Free: Ampere A1 up to 2 OCPU + 12 GB in total (ignored for E2.1.Micro)
 variable "ocpus" {
   type    = number
   default = 2

@@ -12,12 +12,24 @@
 #    Budgets are evaluated about once a day.
 
 locals {
+  # Fixed at the largest size this project allows (variables.tf: ocpus <= 2, memory_gb <= 12),
+  # not at the VM's current size: a quota that follows the VM races the launch whenever the
+  # size changes (the quota update lands after the launch and the launch gets QuotaExceeded).
+  quota_ocpus     = 2
+  quota_memory_gb = 12
+
   quota_statements = [
-    # compute: only Ampere A1, only the Always Free 2 OCPU / 12 GB
+    # compute: only Ampere A1, at most 2 OCPU / 12 GB (Always Free allows up to 4 / 24)
     "zero compute-core quotas in tenancy",
-    "set compute-core quota standard-a1-core-count to ${var.ocpus} in tenancy",
+    # A1 is checked both per availability domain (*-count) and per region (*-regional-count);
+    # the "zero" lines clear both, so both must be set again or every launch is refused.
+    "set compute-core quota standard-a1-core-count to ${local.quota_ocpus} in tenancy",
+    "set compute-core quota standard-a1-core-regional-count to ${local.quota_ocpus} in tenancy",
+    # AMD E2.1.Micro: one VM (Always Free allows two; the bot needs one)
+    "set compute-core quota standard-e2-micro-core-count to 1 in tenancy",
     "zero compute-memory quotas in tenancy",
-    "set compute-memory quota standard-a1-memory-count to ${var.memory_gb} in tenancy",
+    "set compute-memory quota standard-a1-memory-count to ${local.quota_memory_gb} in tenancy",
+    "set compute-memory quota standard-a1-memory-regional-count to ${local.quota_memory_gb} in tenancy",
     # block storage: boot volume(s) within the free 200 GB; no volume backups at all
     # (backups beyond 5 are billed; this project backs up to Object Storage instead)
     "zero block-storage quotas in tenancy",

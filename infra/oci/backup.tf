@@ -26,4 +26,10 @@ resource "oci_objectstorage_preauthrequest" "backups" {
   access_type           = "AnyObjectReadWrite"
   bucket_listing_action = "ListObjects"
   time_expires          = var.backup_url_expires
+
+  # The provider does not read bucket_listing_action back from OCI, so without this every
+  # apply would replace the URL and silently break the copy on the VM.
+  lifecycle {
+    ignore_changes = [bucket_listing_action]
+  }
 }

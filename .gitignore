@@ -12,6 +12,7 @@ infra/terraform/.terraform.lock.hcl
 infra/oci/.terraform/
 infra/oci/*.tfstate
 infra/oci/*.tfstate.*
+infra/oci/*.tfplan
 infra/oci/terraform.tfvars
 awic-restore.tgz
 

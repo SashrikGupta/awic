@@ -15,8 +15,8 @@ BACKUP_URL=$("$TF" -chdir=infra/oci output -raw backup_url)
 LIST=$(curl -fsS "${BACKUP_URL}?fields=name,size,timeModified")
 pick_newest() {
   python3 -c '
-import json, sys
-objs = [o for o in json.load(sys.stdin).get("objects", []) if o["name"].startswith("awic-")]
+import json, re, sys
+objs = [o for o in json.load(sys.stdin).get("objects", []) if re.fullmatch(r"awic-[1-7]-[a-z]{3}\.tgz", o["name"])]
 if not objs: sys.exit("no backups found in the bucket")
 print(max(objs, key=lambda o: o.get("timeModified", ""))["name"])'
 }
@@ -25,7 +25,7 @@ case "${1:-}" in
   --list)
     echo "$LIST" | python3 -c 'import json,sys
 for o in sorted(json.load(sys.stdin).get("objects", []), key=lambda o: o.get("timeModified", "")):
-    print(f"{o.get(\"timeModified\",\"?\")}  {int(o.get(\"size\",0))/1048576:8.1f} MB  {o[\"name\"]}")'
+    print("%s  %8.1f MB  %s" % (o.get("timeModified", "?"), int(o.get("size", 0)) / 1048576, o["name"]))'
     exit 0 ;;
   --download)
     NAME=$(echo "$LIST" | pick_newest)
