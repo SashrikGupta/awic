@@ -102,10 +102,24 @@ export function updateChat(chatId, patch) {
 export function pruneIdleChats(days = 30, now = nowSec()) {
   const removed = getDb()
     .prepare(`DELETE FROM chats WHERE enabled = 0 AND is_group = 0 AND trigger_words IS NULL AND system_prompt IS NULL
-      AND updated_at < ? AND chat_id NOT IN (SELECT chat_id FROM schedules)`)
+      AND updated_at < ? AND chat_id NOT IN (SELECT chat_id FROM schedules)
+      AND chat_id NOT IN (SELECT chat_id FROM ref_images) AND chat_id NOT IN (SELECT chat_id FROM memory_notes)`)
     .run(now - days * 86400).changes
   if (removed) loadChats()
   return removed
+}
+
+// ---------- agent kill switch ("@server_room spin down agent") ----------
+// Stored as an internal setting so it survives restarts. While down, nothing reaches the
+// AI (WhatsApp, schedules, web); messages are still stored.
+
+export const isAgentDown = () => settings.getInternal('_agent_down') === '1'
+
+export const agentDownSince = () => Number(settings.getInternal('_agent_down_at') || 0) || null
+
+export function setAgentDown(down) {
+  settings.setInternal('_agent_down', down ? '1' : '0')
+  settings.setInternal('_agent_down_at', down ? String(nowSec()) : '')
 }
 
 /** First boot only: enable SEED_CHAT_IDS in owner mode. */

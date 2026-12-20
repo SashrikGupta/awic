@@ -147,8 +147,13 @@ function paintDashboard() {
 
   const cap = s.today.globalCap
   const by = Object.fromEntries(s.today.byStatus.map((r) => [r.status, r.n]))
+  const down = s.agent?.down
   $('#ai-card').innerHTML = `
     <h3>AI today</h3>
+    <div class="agent-switch ${down ? 'down' : ''}">
+      <span class="pill ${down ? 'bad' : 'ok'}">${down ? `Agent DOWN${s.agent.since ? ` since ${fmtTime(s.agent.since)}` : ''}` : 'Agent up'}</span>
+      <button class="btn small ${down ? 'primary' : 'danger'}" id="agent-toggle">${down ? 'Spin up' : 'Spin down'}</button>
+    </div>
     <div class="kpi">${s.today.ok} <small>/ ${cap} calls</small></div>
     <div class="bar ${s.today.ok / cap > 0.85 ? 'bad' : ''}"><div style="width:${Math.min(100, (s.today.ok / cap) * 100)}%"></div></div>
     <div class="kv">
@@ -158,6 +163,15 @@ function paintDashboard() {
       <span>Images</span><span><span class="badge ${s.imageProvider === 'off' ? '' : 'blue'}">${esc(s.imageProvider)}</span></span>
       <span>Other</span><span class="small muted">${Object.entries(by).filter(([k]) => k !== 'ok').map(([k, n]) => `${k}: ${n}`).join(' · ') || 'no errors'}</span>
     </div>`
+
+  $('#agent-toggle').onclick = (e) => {
+    if (!down && !confirm('Spin the agent down? It stops answering everywhere (triggers, replies, AI schedules) until you spin it up. Messages are still saved.')) return
+    busy(e.target, async () => {
+      await api('/api/agent', { method: 'POST', body: { down: !down } })
+      toast(down ? 'Agent is back up' : 'Agent spun down')
+      await refreshStatus()
+    })
+  }
 
   const r = s.resources
   $('#res-card').innerHTML = `
@@ -172,12 +186,14 @@ function paintDashboard() {
     : '<div class="empty">Nothing yet. Cleanups and memory events show up here and in your self-chat.</div>'
 }
 
+const KIND_ICON = { image: ' · 🖼', edit: ' · 🖼 edit', memory: ' · 📝', detect: ' · ✂ tiles' }
+
 async function renderDashboard() {
   await refreshStatus()
   try {
     const u = await api('/api/usage')
     $('#recent-calls').innerHTML = u.recent.length
-      ? u.recent.slice(0, 8).map((c) => `<div class="item"><span class="badge ${c.status === 'ok' ? 'green' : 'red'}">${esc(c.status)}</span> <b>${esc(c.chat_name)}</b> · ${esc(c.source)}${c.kind === 'image' ? ' · 🖼' : ''}<div class="meta">${fmtTime(c.ts)}${c.input_tokens != null ? ` · ${c.input_tokens}→${c.output_tokens} tokens` : ''}${c.error ? ` · ${esc(c.error.slice(0, 120))}` : ''}</div></div>`).join('')
+      ? u.recent.slice(0, 8).map((c) => `<div class="item"><span class="badge ${c.status === 'ok' ? 'green' : 'red'}">${esc(c.status)}</span> <b>${esc(c.chat_name)}</b> · ${esc(c.source)}${KIND_ICON[c.kind] || ''}<div class="meta">${fmtTime(c.ts)}${c.input_tokens != null ? ` · ${c.input_tokens}→${c.output_tokens} tokens` : ''}${c.error ? ` · ${esc(c.error.slice(0, 120))}` : ''}</div>${c.detail ? `<details class="call-detail"><summary>what was sent</summary>${esc(c.detail)}</details>` : ''}</div>`).join('')
       : '<div class="empty">No AI calls yet.</div>'
     $('#usage-table').innerHTML = u.days.length
       ? `<table><tr><th>Day</th><th>Chat</th><th>Calls</th><th>OK</th><th>Tokens in / out</th></tr>${u.days.map((d) => `<tr><td>${d.day}</td><td>${esc(d.chat_name)}</td><td>${d.calls}</td><td>${d.ok}</td><td>${d.input_tokens} / ${d.output_tokens}</td></tr>`).join('')}</table>`
@@ -210,7 +226,7 @@ function paintChats() {
       <div class="chat ${c.enabled ? 'on' : ''}" data-id="${esc(c.chat_id)}">
         <label class="toggle" title="Enable / disable"><input type="checkbox" class="en" ${c.enabled ? 'checked' : ''} /><span></span></label>
         <div class="chat-main" style="min-width:0" title="Open this chat's settings">
-          <div class="name">${c.is_self ? '⭐ ' : ''}${esc(chatLabel(c))} ${c.is_group ? '<span class="badge blue">group</span>' : '<span class="badge">direct</span>'}${c.trigger_words ? ` <span class="badge green" title="Own trigger words">⚡ ${esc(c.trigger_words.split(', ')[0])}${c.trigger_words.includes(',') ? ' +' : ''}</span>` : ''}${c.system_prompt ? ' <span class="badge green" title="Own system prompt">🧠 own prompt</span>' : ''}</div>
+          <div class="name">${c.is_self ? '⭐ ' : ''}${esc(chatLabel(c))} ${c.is_group ? '<span class="badge blue">group</span>' : '<span class="badge">direct</span>'}${c.trigger_words ? ` <span class="badge green" title="Own trigger words">⚡ ${esc(c.trigger_words.split(', ')[0])}${c.trigger_words.includes(',') ? ' +' : ''}</span>` : ''}${c.system_prompt ? ' <span class="badge green" title="Own system prompt">🧠 own prompt</span>' : ''}${c.refs ? ` <span class="badge blue" title="Reference images">📚 ${c.refs}</span>` : ''}${c.notes ? ` <span class="badge blue" title="Memory notes">📝 ${c.notes}</span>` : ''}</div>
           <div class="id">${esc(c.chat_id)} · ${c.messages} stored</div>
         </div>
         <div class="controls">
@@ -220,6 +236,7 @@ function paintChats() {
           </select>
           <input class="cap" type="number" min="0" value="${c.daily_cap}" title="Daily AI cap" />
           <button class="btn small primary setup">⚙ Settings</button>
+          <button class="btn small lib">📚 Library & memory</button>
           <button class="btn small view">Messages</button>
           <button class="btn small send">Send</button>
           <button class="btn small danger purge">Purge</button>
@@ -249,6 +266,7 @@ function paintChats() {
       } catch (e) { toast(e.message, true) }
     }
     $('.view', row).onclick = () => viewMessages(id)
+    $('.lib', row).onclick = () => libraryAndMemory(id)
     $('.send', row).onclick = () => sendPlain(id)
     $('.setup', row).onclick = () => chatSettings(id)
     $('.chat-main', row).onclick = () => chatSettings(id)
@@ -323,6 +341,144 @@ async function chatSettings(id) {
   }
   $('#cs-words').focus()
 }
+// ---------- reference library + long-term memory (per chat) ----------
+
+/** Shrink a picked file in the browser (longest side <= max px) and return a JPEG data URL. */
+async function shrinkImage(file, max = 1024) {
+  if (!file.type.startsWith('image/')) throw new Error('Pick an image file')
+  const bmp = await createImageBitmap(file)
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(bmp.width * scale)
+  canvas.height = Math.round(bmp.height * scale)
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.9)
+}
+
+async function libraryAndMemory(id) {
+  const c = state.chats.find((x) => x.chat_id === id)
+  if (!c) return
+  modal(`📚 ${chatLabel(c)}`, '<div class="typing"><span></span><span></span><span></span></div>')
+  let lib, mem
+  try {
+    ;[lib, mem] = await Promise.all([api(`/api/chats/${enc(id)}/library`), api(`/api/chats/${enc(id)}/memory`)])
+  } catch (e) { return toast(e.message, true) }
+  c.refs = lib.items.length
+  c.notes = mem.notes.length
+  const full = lib.items.length >= lib.max
+  const pct = Math.min(100, (mem.used / mem.cap) * 100)
+
+  $('#modal-body').innerHTML = `
+    <div class="form lib">
+      <h4>Reference library <span class="muted small">${lib.items.length} / ${lib.max}</span></h4>
+      <div class="help">Images the bot can put into pictures (image-to-image). It never sees them while choosing, only the <b>name</b> and <b>description</b>, so describe exactly what is in each one. For a collage, list every label: <code>A = Rahul (glasses), B = Priya, …</code>. Max ${lib.max}: the photo in a message can be the 4th input.</div>
+      ${lib.items.map((r) => `
+        <div class="ref-item" data-rid="${r.id}">
+          <a href="${r.url}" target="_blank" rel="noopener"><img src="${r.url}" alt="${esc(r.name)}" /></a>
+          <div class="ref-fields">
+            <input class="ref-name" value="${esc(r.name)}" maxlength="40" />
+            <textarea class="ref-desc" rows="3" maxlength="${lib.maxDescription}">${esc(r.description)}</textarea>
+            <div class="tiles">${r.tiles.length
+              ? `<span class="muted small">Split into ${r.tiles.length} tiles (the bot sends only the ones a picture needs):</span><div class="tile-row">${r.tiles.map((t) => `<a href="${t.url}" target="_blank" rel="noopener" title="${esc(t.label)}"><img src="${t.url}" alt="" /><span>${esc(t.label)}</span></a>`).join('')}</div>`
+              : `<span class="muted small">${r.tileError ? `Tile split failed: ${esc(r.tileError)}` : 'Single image (no labelled tiles found): sent whole.'}</span>`}</div>
+            <div class="row">
+              <label class="btn small ghost file-btn">Replace image<input type="file" accept="image/*" class="ref-file" hidden /></label>
+              <button class="btn small ghost ref-tiles" title="Find the labelled people / things again (one AI call)">↻ Split tiles</button>
+              <span class="ref-file-name muted small"></span>
+              <span style="flex:1"></span>
+              <button class="btn small danger ref-del">Delete</button>
+              <button class="btn small primary ref-save">Save</button>
+            </div>
+          </div>
+        </div>`).join('') || '<div class="empty">No reference images yet.</div>'}
+      ${full ? '' : `
+        <form id="ref-add" class="ref-item new">
+          <div class="ref-preview"><img alt="" class="hidden" /><span class="muted small">No image</span></div>
+          <div class="ref-fields">
+            <input id="ref-new-name" placeholder="Name, e.g. people, places, logos" maxlength="40" />
+            <textarea id="ref-new-desc" rows="3" maxlength="${lib.maxDescription}" placeholder="What it shows. Collage: each label and who / what it is."></textarea>
+            <div class="row">
+              <label class="btn small ghost file-btn">Choose image<input type="file" accept="image/*" id="ref-new-file" hidden /></label>
+              <span style="flex:1"></span>
+              <button class="btn small primary">Add to library</button>
+            </div>
+          </div>
+        </form>`}
+
+      <h4 style="margin-top:18px">Long-term memory <span class="muted small">${mem.used} / ${mem.cap} tokens</span></h4>
+      <div class="bar ${pct > 85 ? 'bad' : pct > 65 ? 'warn' : ''}"><div style="width:${pct}%"></div></div>
+      <div class="help">Saved only when someone in the chat explicitly asks the bot to remember something ("remember…", "don't forget…", "yaad rakhna…"), and removed when asked to forget. The bot sees all notes in every answer.</div>
+      <div class="notes">${mem.notes.map((n) => `
+        <div class="note"><span class="badge">${n.id}</span> <span class="note-text">${esc(n.text)}</span>
+          <span class="muted small">${esc(n.added_by || '')} · ${fmtTime(n.created_at)}</span>
+          <button class="btn small ghost note-del" data-nid="${n.id}" title="Delete">✕</button></div>`).join('') || '<div class="empty">Nothing remembered yet.</div>'}</div>
+      <form id="note-add" class="row"><input id="note-new" maxlength="500" placeholder="Add a note yourself" /><button class="btn small">Add</button></form>
+    </div>`
+
+  const reload = () => { libraryAndMemory(id); paintChats() }
+  for (const item of $$('.ref-item[data-rid]')) {
+    const rid = item.dataset.rid
+    let image = null
+    $('.ref-file', item).onchange = async (e) => {
+      try {
+        image = await shrinkImage(e.target.files[0])
+        $('img', item).src = image
+        $('.ref-file-name', item).textContent = 'new image: press Save'
+      } catch (err) { toast(err.message, true) }
+    }
+    $('.ref-save', item).onclick = (e) => busy(e.target, async () => {
+      const r = await api(`/api/library/${rid}`, { method: 'PATCH', body: { name: $('.ref-name', item).value, description: $('.ref-desc', item).value, ...(image ? { image } : {}) } })
+      toast(r.tileError ? `Saved, but ${r.tileError}` : image ? `Saved${r.tiles.length ? `, ${r.tiles.length} tiles found` : ''}` : 'Saved', !!r.tileError)
+      reload()
+    })
+    $('.ref-tiles', item).onclick = (e) => busy(e.target, async () => {
+      const r = await api(`/api/library/${rid}/tiles`, { method: 'POST', body: {} })
+      toast(r.tiles.length ? `Found ${r.tiles.length} tiles` : 'No labelled tiles found: the image is sent whole')
+      reload()
+    })
+    $('.ref-del', item).onclick = (e) => {
+      if (!confirm(`Delete "${$('.ref-name', item).value}" from the library?`)) return
+      busy(e.target, async () => { await api(`/api/library/${rid}`, { method: 'DELETE' }); toast('Deleted'); reload() })
+    }
+  }
+  const add = $('#ref-add')
+  if (add) {
+    let image = null
+    $('#ref-new-file').onchange = async (e) => {
+      try {
+        image = await shrinkImage(e.target.files[0])
+        const img = $('.ref-preview img', add)
+        img.src = image
+        img.classList.remove('hidden')
+        $('.ref-preview span', add).classList.add('hidden')
+        if (!$('#ref-new-name').value) $('#ref-new-name').value = e.target.files[0].name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} _-]/gu, ' ').trim().slice(0, 40)
+      } catch (err) { toast(err.message, true) }
+    }
+    add.onsubmit = (e) => {
+      e.preventDefault()
+      if (!image) return toast('Choose an image first', true)
+      busy($('button.primary', add), async () => {
+        const r = await api(`/api/chats/${enc(id)}/library`, { method: 'POST', body: { name: $('#ref-new-name').value, description: $('#ref-new-desc').value, image } })
+        toast(r.tileError ? `Added, but ${r.tileError}` : `Added${r.tiles.length ? `: split into ${r.tiles.length} tiles` : ''}`, !!r.tileError)
+        reload()
+      })
+    }
+  }
+  for (const b of $$('.note-del')) {
+    b.onclick = () => busy(b, async () => { await api(`/api/memory/${b.dataset.nid}`, { method: 'DELETE' }); reload() })
+  }
+  $('#note-add').onsubmit = (e) => {
+    e.preventDefault()
+    busy($('button', e.target), async () => {
+      await api(`/api/chats/${enc(id)}/memory`, { method: 'POST', body: { text: $('#note-new').value } })
+      reload()
+    })
+  }
+}
+
 $('#chat-search').oninput = paintChats
 $('#only-enabled').onchange = paintChats
 $('#sync-groups').onclick = (e) => busy(e.target, async () => { const r = await api('/api/chats/sync', { method: 'POST', body: {} }); toast(`Synced ${r.groups} groups`); await renderChats() })
@@ -479,7 +635,7 @@ $('#pg-form').onsubmit = (e) => {
       const r = await api('/api/trigger', { method: 'POST', body: { chatId: $('#pg-chat').value || null, prompt: $('#pg-prompt').value, sendToChat: $('#pg-send').checked } })
       const badge = `<span class="badge ${r.status === 'ok' ? 'green' : 'red'}">${esc(r.status)}</span>`
       out.innerHTML = r.status === 'ok'
-        ? `${badge}${r.sendError ? ` <span class="badge red">not sent: ${esc(r.sendError)}</span>` : ''}<div style="margin-top:10px"><div class="bubble">${esc(r.text)}</div>${r.imageUrl ? `<img src="${r.imageUrl}" alt="generated" />` : ''}</div>`
+        ? `${badge}${r.sendError ? ` <span class="badge red">not sent: ${esc(r.sendError)}</span>` : ''}<div style="margin-top:10px"><div class="bubble">${esc(r.text)}</div>${(r.imageUrls?.length ? r.imageUrls : r.imageUrl ? [r.imageUrl] : []).map((u) => `<img src="${u}" alt="generated" />`).join('')}${r.partialError ? `<div class="muted small">${esc(r.partialError)}</div>` : ''}</div>`
         : `${badge}<p class="error-text">${esc(r.error || '')}</p>`
     } catch (err) {
       out.innerHTML = `<p class="error-text">${esc(err.message)}</p>`

@@ -33,6 +33,10 @@ export const SCHEMA = [
   { key: 'CLOUDFLARE_API_TOKEN', group: 'Image generation', label: 'Cloudflare API token', type: 'secret', help: 'Token with "Workers AI - Read" and "Workers AI - Edit" (the Workers AI template). Free: 10,000 Neurons/day, resets 05:30 IST.' },
   { key: 'CLOUDFLARE_IMAGE_MODEL', group: 'Image generation', label: 'Cloudflare image model', type: 'text', default: '@cf/black-forest-labs/flux-1-schnell', help: 'flux-1-schnell ≈ 57–170 free images/day. @cf/black-forest-labs/flux-2-klein-4b ≈ 95/day, better quality. Keep the account on the Workers FREE plan: on Workers Paid, use past 10,000 Neurons/day is billed.' },
   { key: 'CLOUDFLARE_BASE_URL', group: 'Image generation', label: 'Cloudflare API base URL', type: 'url', default: 'https://api.cloudflare.com/client/v4' },
+  { key: 'CLOUDFLARE_EDIT_MODEL', group: 'Image generation', label: 'Image-to-image model (Cloudflare)', type: 'text', default: '@cf/black-forest-labs/flux-2-klein-4b', help: 'Used when the bot edits a photo or uses the chat\'s reference library. Takes up to 4 input images. Needs the Cloudflare provider.' },
+  { key: 'EDIT_DAILY_CAP', group: 'Image generation', label: 'Image-to-image per day (all chats)', type: 'number', default: 25, min: 0, max: 200, help: 'Counted from 00:00 UTC like the image cap. One edit with 4 inputs costs ≈ 190 Neurons. If both models share one Cloudflare account, keep both caps low enough together for the free 10,000 Neurons.' },
+  { key: 'CLOUDFLARE_EDIT_ACCOUNT_ID', group: 'Image generation', label: 'Second Cloudflare account ID (image-to-image)', type: 'text', default: '', help: 'Optional. Empty = the account above. A second free account gets its own 10,000 Neurons/day.' },
+  { key: 'CLOUDFLARE_EDIT_API_TOKEN', group: 'Image generation', label: 'Second Cloudflare API token (image-to-image)', type: 'secret', help: 'Optional, goes with the second account ID.' },
   { key: 'POLLINATIONS_API_KEY', group: 'Image generation', label: 'Pollinations key', type: 'secret', help: 'Free key from enter.pollinations.ai' },
   { key: 'POLLINATIONS_BASE_URL', group: 'Image generation', label: 'Pollinations base URL', type: 'url', default: 'https://gen.pollinations.ai' },
   { key: 'POLLINATIONS_MODEL', group: 'Image generation', label: 'Pollinations model', type: 'text', default: 'flux' },
@@ -50,7 +54,7 @@ export const SCHEMA = [
   // Limits
   { key: 'USER_COOLDOWN_SEC', group: 'Limits', label: 'Per-user cooldown (sec)', type: 'number', default: 30, min: 5, max: 3600 },
   { key: 'GLOBAL_DAILY_CAP', group: 'Limits', label: 'AI calls per day, all chats', type: 'number', default: 200, min: 0, max: 1000, help: 'Every attempt counts, failed ones too (they can still use quota). Fixed-message schedules count as well.' },
-  { key: 'DEFAULT_CHAT_DAILY_CAP', group: 'Limits', label: 'Default per-chat daily cap', type: 'number', default: 50, min: 0, max: 500 },
+  { key: 'DEFAULT_CHAT_DAILY_CAP', group: 'Limits', label: 'Default per-chat daily cap', type: 'number', default: 100, min: 0, max: 500 },
   { key: 'MIN_CRON_INTERVAL_MIN', group: 'Limits', label: 'Shortest schedule interval (min)', type: 'number', default: 60, min: 60, max: 10080 },
   { key: 'SEND_GAP_SEC', group: 'Limits', label: 'Gap between sends per chat (sec)', type: 'number', default: 2, min: 1, max: 60 },
 

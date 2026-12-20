@@ -4,6 +4,8 @@ One Node.js process: Baileys (WhatsApp) + LangGraph/LangChain (Gemini) + SQLite 
 
 Everything you tune lives in the database and is edited on the web page: API keys, model, system prompt, trigger words, LangSmith tracing, image generation, limits and schedules. `.env` is optional and only holds deployment settings.
 
+> **New machine?** [SETUP.md](SETUP.md) covers running it with or without Docker, connecting to and monitoring the Oracle VM, pulling the live database, and which files to carry over (none of the API keys: they live in the VM's database).
+
 ## Run locally (no Docker)
 
 ```bash
@@ -37,12 +39,15 @@ The page is at http://localhost:3000 (bound to 127.0.0.1 only). All state lives 
 | Reply to a bot message | Treated as a follow-up (can be switched off in Settings) |
 | Photo with caption `@awic what is this?`, or `@awic …` replying to a photo | Gemini looks at the photo |
 | `@awic bot imagine a cat surfing` (image provider on) | Generates and sends an image |
+| `@awic make this photo a cartoon` on/replying to a photo, or `@awic put person C from people at location 2` | Edits the photo or uses the chat's reference library (image-to-image) |
+| `@awic remember that standup is at 10:30` / `@awic forget note 3` | Saves / deletes a long-term note for that chat |
+| `@server_room spin down agent` / `spin up agent` / `status` (owner only) | Kill switch: while down the bot answers nothing anywhere, messages are still stored |
 | A schedule fires | **AI prompt**: runs the prompt and posts the answer. **Fixed message**: sends the text as-is |
 
 - **Deny by default.** Nothing is stored or answered in a chat until you enable it. In **Owner only** mode, only your own messages trigger it; **Everyone** lets anyone in the chat use it.
 - Every bot message starts with 🤖, which is also how the bot ignores its own messages.
 - Triggers older than 5 minutes are ignored, so backlog after a restart never fires.
-- Limits: 30 s per-user cooldown, 50 calls per chat per day, 200 calls per day overall, 50 images per day (UTC day, matching Cloudflare's reset), and one AI call at a time. Prompts are cut at 2,000 characters. "Too fast" / "limit reached" notices are sent at most once per window and at most 20 a day per chat, so spam can't make the bot spam back. All limits are editable, each within a fixed safe range.
+- Limits: 30 s per-user cooldown, 100 calls per chat per day, 200 calls per day overall, 50 text-to-image and 25 image-to-image per day (UTC day, matching Cloudflare's reset), at most 3 tool calls and 2 images per message, and one AI call at a time. Prompts are cut at 2,000 characters. "Too fast" / "limit reached" notices are sent at most once per window and at most 20 a day per chat, so spam can't make the bot spam back. All limits are editable, each within a fixed safe range.
 - Text and photos are stored, kept for 30 days. Video, audio, documents and stickers are recorded only as placeholders like `[video]`.
 
 ## Per-chat settings
@@ -58,9 +63,33 @@ On the **Chats** tab, click a chat's name (or **⚙ Settings**) to give that gro
 
 The chat's prompt also applies to schedules that post into it and to Playground runs aimed at it. Chats with their own trigger or prompt show a ⚡ / 🧠 badge in the list. "Use global trigger + prompt" clears both.
 
+## How the agent thinks
+
+One Gemini call per message (the orchestrator) gets five layers of context:
+
+1. **Instructions**: the chat's system prompt (or the global one) plus the tool rules
+2. **Long-term memory**: that chat's notes, at most 1,500 tokens
+3. **Reference library index**: names and descriptions of the chat's images (the images themselves are not sent to Gemini)
+4. **Short-term memory**: the last 25 messages
+5. **The current message**, with the attached or quoted photo
+
+It then answers in text or calls tools: `generate_image` (text-to-image, flux-1-schnell), `edit_image` (image-to-image, flux-2-klein-4b, up to 4 inputs: the photo and/or library images), and `update_memory` (offered only when the message explicitly asks to remember or forget something). A message that starts with an image word (`imagine …`) in a chat with no library and no photo skips Gemini and goes straight to the image model.
+
+### Reference library (per chat, owner only)
+
+Chats → **📚 Library & memory**: upload up to **3** images per chat, each with a **name** and a **description** (the bot chooses images by their text alone, so describe exactly what is in each). Make a collage, label every tile, and list the labels in the description, e.g. `A = Rahul (beard, glasses), B = Priya …`. The page shrinks uploads to 1024 px. Images can be renamed, re-described, replaced or deleted. The 4th input slot is kept for the photo in a message. A labelled collage is split into one tile per subject when it is uploaded: Gemini finds each label once, and the dialog shows the tiles with a **↻ Split tiles** button to redo it. The bot then sends klein only the subjects a picture needs (`org_people:Devam Patel`, max 4), opens the prompt with "a brand-new illustration with exactly N characters" (otherwise klein copies the first input), and switches a text-to-image call to image-to-image when the message names someone in the library. Replying to one of the bot's pictures edits it only when you ask to change it. Each image call's inputs and final prompt appear under "what was sent" in the dashboard's recent calls.
+
+### Long-term memory
+
+Notes are added only when someone explicitly asks ("remember …", "don't forget …", "yaad rakhna …") and removed on "forget …". There are at most 1,500 tokens per chat; when it is full, the bot asks for something to be forgotten first. The same dialog shows the notes, who added them, and lets you add or delete notes.
+
+### Kill switch
+
+`@server_room spin down agent`, sent by you (the owner) in any known chat, stops every AI answer: triggers, replies, AI schedules and the Playground. `@server_room spin up agent` brings it back, and `@server_room status` reports the state. Messages are still stored while it is down, fixed-message schedules still send, and the state survives restarts. Anyone else's `@server_room` is ignored. The same switch is on the Dashboard (AI card).
+
 ## LangSmith tracing
 
-Settings → LangSmith tracing: paste the API key, set a project name, turn **Tracing on**. Every agent run (`route → context → chat` or `route → image`) shows up as a trace. No restart is needed.
+Settings → LangSmith tracing: paste the API key, set a project name, turn **Tracing on**. Every agent run (`route → context → orchestrator → tools`, or `route → tools` for `imagine …`) shows up as a trace. No restart is needed.
 
 ## Image generation
 
@@ -68,6 +97,8 @@ Settings → Image generation → Provider:
 - **cloudflare** (recommended): Workers AI. Paste your **account ID** and an **API token** with "Workers AI - Read" and "Workers AI - Edit" (Cloudflare dashboard → AI → Workers AI → "Use REST API" shows both). The free plan gives 10,000 Neurons a day, reset at 05:30 IST: about 57 images/day with `@cf/black-forest-labs/flux-1-schnell` (default), about 95 with `@cf/black-forest-labs/flux-2-klein-4b`. On the **Workers Free** plan, requests past the allowance fail until the reset and the bot says it hit the free limit. On **Workers Paid** they are billed instead, so stay on Free. The bot also stops on its own at **Images per day** (`IMAGE_DAILY_CAP`, default 50, counted on the UTC day), which keeps flux-1-schnell inside the free allowance.
 - **pollinations**: get a key at https://enter.pollinations.ai and paste it in. Model `flux` by default. Your balance is on that dashboard.
 - **gemini**: uses your Gemini key with `gemini-2.5-flash-image`. The free tier may have zero image quota.
+
+**Image-to-image** (photo edits and the reference library) always uses Cloudflare with **Image-to-image model** (`@cf/black-forest-labs/flux-2-klein-4b`, max 4 input images). It has its own cap, **Image-to-image per day** (`EDIT_DAILY_CAP`, default 25, about 190 Neurons each with 4 inputs). If both models share one Cloudflare account, keep the two caps low enough together for the free 10,000 Neurons, or paste a second free account's ID and token under "Second Cloudflare account" to give image-to-image its own allowance. When Cloudflare's safety filter flags an image, the bot says so and asks for a rewording.
 
 Ask in plain words: `@awic make an image of …`, `@awic give a diagram of this` (as a reply to a photo: Gemini describes the photo for the image model), or the short forms `@awic draw …` / `@awic imagine …` / `@awic /img …`. Questions *about* a photo ("what is in this image") get a text answer. Image models are poor at readable text, so diagrams come out approximate.
 
@@ -120,11 +151,11 @@ scripts/deploy-oci.sh --with-data   # waits for first-boot setup, ships code + d
 
 Dashboard through the tunnel: `ssh -N -L 3000:localhost:3000 ubuntu@$(terraform -chdir=infra/oci output -raw public_ip)`, then http://localhost:3000.
 
-Later code-only deploys: `scripts/deploy-oci.sh` (no flag; keeps the VM's data). Logs: `ssh ubuntu@<ip> 'cd ~/awic && sudo docker compose logs -f'`. If your home IP changes, SSH stops working: update `ssh_source_cidr` and `terraform apply`.
+Later code-only deploys: `scripts/deploy-oci.sh` (no flag; keeps the VM's data; builds on the VM when this machine has no Docker). Health at a glance: `scripts/status-oci.sh`. Copy the live db here: `scripts/pull-data-oci.sh`. Without Terraform state, set `AWIC_VM_IP`. Logs: `ssh ubuntu@<ip> 'cd ~/awic && sudo docker compose logs -f'`. If your home IP changes, SSH stops working: update `ssh_source_cidr` and `terraform apply`.
 
 ### Backups
 
-Every night at 03:15 IST the VM takes a consistent snapshot of the SQLite database (all settings, API keys, per-chat settings, schedules and history) together with the WhatsApp login. It uploads them to the private Object Storage bucket `awic-backups`. There are seven rotating slots, one per weekday (`awic-1-mon.tgz` … `awic-7-sun.tgz`), so you always have the last 7 days and the bucket never grows. A backup over 1.5 GB is skipped, not uploaded. Photos and generated images are not backed up.
+Every night at 03:15 IST the VM takes a consistent snapshot of the SQLite database (all settings, API keys, per-chat settings, schedules and history) together with the WhatsApp login. It uploads them to the private Object Storage bucket `awic-backups`. There are seven rotating slots, one per weekday (`awic-1-mon.tgz` … `awic-7-sun.tgz`), so you always have the last 7 days and the bucket never grows. A backup over 1.5 GB is skipped, not uploaded. The reference library is included. Photos and generated images are not backed up.
 
 - Last backup: `ssh ubuntu@<ip> cat /var/lib/awic/last-backup.json`
 - Back up now: `ssh ubuntu@<ip> sudo systemctl start awic-backup`
@@ -204,11 +235,11 @@ src/
   settings.js         DB-backed settings schema (keys, prompts, limits)
   db.js               SQLite + migrations
   guard.js            disk / memory guard + notifications
-  repos/              chats, messages, aiCalls, schedules
+  repos/              chats (+ kill switch), messages, aiCalls, schedules, library, memory
   whatsapp/           socket, handler (pipeline), extract, trigger, send, groups
-  agent/              runAgent (gating), graph (LangGraph), llm (Gemini via LangChain), image, tracing, prompt
+  agent/              runAgent (gating), graph (LangGraph orchestrator + tools), llm (Gemini via LangChain), image, tracing, prompt
   cron/               scheduler (your schedules), maintenance (retention, vacuum)
-  media/photos.js     photo download
+  media/              photos.js (photo download), images.js (resize / JPEG)
   web/                express server, auth, public/ (index.html, app.js, styles.css)
 infra/oci/            Oracle: A1 VM, network, quotas + budget (guardrails.tf), backup bucket, cloud-init.sh
 infra/terraform/      GCP alternative: e2-micro VM, IAP SSH firewall, optional budget

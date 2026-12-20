@@ -51,6 +51,25 @@ GCP's e2-micro is free but its external IPv4 costs about $3.65/month, so the dep
 - **Guardrails**: a quota policy allows only Always Free compute and storage; a budget alerts at 0.01 of spend.
 - **Backups**: a nightly db snapshot plus the WhatsApp login go to Object Storage, in 7 rotating slots. Restore takes one command.
 
+### Agentic design (Dec 2026)
+
+The single chat → image graph became an orchestrator with tools (see the README, "How the agent thinks"). It is still one Gemini call per message and keeps the same system prompt, trigger and per-chat settings.
+- **Tools**: `generate_image` (flux-1-schnell), `edit_image` (flux-2-klein-4b, up to 4 inputs) and `update_memory` (offered only on an explicit remember/forget). At most 3 tool calls and 2 images per message.
+- **Reference library** per chat: at most 3 images with descriptions, managed by the owner on the dashboard, stored in `data/library/`, included in backups. **Long-term memory**: 1,500 tokens per chat.
+- **`@server_room` kill switch**: owner only; spin down, spin up or status. While down, messages are still stored.
+- **Limits**: per-chat cap 50 → 100 (migration 3 moves rows still on 50). Image-to-image has its own `EDIT_DAILY_CAP` (25) and can use an optional second Cloudflare account. A Cloudflare 3030 "flagged" answer gets its own reply.
+- **Verified**: 49 tests pass, including fake Gemini and Cloudflare end-to-end runs. A live run on a copy of the db picked `edit_image` with the people and places collages and saved a "yaad rakhna" memory note.
+- **Collage tiles (migration 4)**: given a whole labelled collage, klein kept the place but often mixed up the people. Now at upload Gemini finds each labelled subject (`box_2d`, one retry) and the server stores a crop per person. `edit_image` takes `ref:Name`, and the server adds "A brand-new wide illustration with exactly N characters…" in front of the prompt, plus a no-frames/no-text line. If `generate_image` names library people, it is switched to `edit_image`. Each call's inputs and final prompt are logged in `ai_calls.detail` and shown on the dashboard. 51 tests pass. Live runs with 6-tile collages gave good group pictures.
+- **Other image services looked at**: ModelScope needs payment. NVIDIA's free hosted API accepts only its sample images for editing; FLUX.3 klein text-to-image works there but is not wired in (`NVIDIA_API_KEY` is stored on the VM). Hugging Face and the Gemini image API have no free allowance.
+
+### Handover to a new machine (Dec 2026)
+
+[SETUP.md](SETUP.md) covers running locally with or without Docker, connecting to the VM (SSH key, allowed-IP rule), monitoring, deploying and pulling the db, and which files to carry over privately: Terraform state and tfvars, the OCI API key and the SSH key. The API keys stay in the VM's db. New scripts:
+- `scripts/status-oci.sh`: read-only health check. Tested against the VM.
+- `scripts/pull-data-oci.sh`: live snapshot of the VM db and library copied into the local `data/`. Tested: integrity ok.
+
+All `*-oci.sh` scripts accept `AWIC_VM_IP`, and `restore-oci.sh` also accepts `AWIC_BACKUP_URL`, for machines without Terraform state. `deploy-oci.sh` builds on the VM when the local machine has no Docker (`--build-on-vm`); that path has not been tried on the 1 GB VM yet.
+
 ## Not verified yet (do these on the new device)
 
 1. ~~Docker build~~: done on the second laptop (see above). Docker Desktop there first failed to start because VS Code used up the inotify watch limit (65536), so Desktop never created its socket ("CLI context watcher: no space left on device" in `~/.docker/desktop/log/host/com.docker.backend.log`). Fixed by raising `fs.inotify.max_user_watches` to 524288 in `/etc/sysctl.d/60-inotify.conf`. The account is a domain user, so for the native engine use `sudo gpasswd -a <user> docker`, not `usermod`.
@@ -93,7 +112,8 @@ GCP's e2-micro is free but its external IPv4 costs about $3.65/month, so the dep
 
 ## Next steps
 
-1. Oracle sign-up → Pay As You Go → `terraform apply` → `deploy-oci.sh --with-data` (see the "Not verified" items 8–10).
-2. LangSmith, photos and group checks from the "Not verified" list.
+1. On the new machine: follow [SETUP.md](SETUP.md) §8.
+2. First deploy from a machine without Docker: check `--build-on-vm` on the 1 GB VM.
+3. LangSmith, photos and group checks from the "Not verified" list.
 
 See [README.md](README.md) for run and deploy instructions, and the spec document for the original plan.

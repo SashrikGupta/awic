@@ -1,16 +1,18 @@
 // messages.upsert pipeline. Order is fixed:
-// extract -> allowlist -> save (+photo) -> own-message check -> trigger -> staleness -> owner -> dispatch
+// extract -> allowlist -> save (+photo) -> own-message check -> @server_room -> trigger -> staleness -> owner -> dispatch
+// "@server_room ..." is the owner's kill switch: it works in any known chat (even a disabled
+// one), never reaches the AI, and is ignored for everyone else.
 import * as settings from '../settings.js'
 import { log } from '../log.js'
-import { getChat, upsertChat, triggerWordsFor } from '../repos/chats.js'
+import { getChat, upsertChat, triggerWordsFor, isAgentDown, setAgentDown, agentDownSince } from '../repos/chats.js'
 import { insertMessage, getMessage } from '../repos/messages.js'
 import { downloadPhoto } from '../media/photos.js'
 import { runAgent } from '../agent/runAgent.js'
 import { extract } from './extract.js'
-import { findTrigger, isStale, isOwner, mentionsBot, stripMentions } from './trigger.js'
-import { sentIds } from './send.js'
+import { findTrigger, isStale, isOwner, mentionsBot, stripMentions, parseServerRoom } from './trigger.js'
+import { sentIds, sendText } from './send.js'
 import { wa } from './socket.js'
-import { nowSec } from '../util/time.js'
+import { nowSec, hhmm } from '../util/time.js'
 
 const logger = log.child({ mod: 'handler' })
 const seenIdFormats = new Set()
@@ -23,6 +25,35 @@ function noteIdFormat(...jids) {
       seenIdFormats.add(fmt)
       logger.info({ format: fmt, example: j }, 'new WhatsApp ID format seen')
     }
+  }
+}
+
+/** Run an owner's @server_room command and answer in the same chat. */
+async function serverRoom(cmd, chatId, m) {
+  const since = () => (agentDownSince() ? ` since ${hhmm(agentDownSince())} IST` : '')
+  let reply
+  if (cmd.command === 'down') {
+    if (isAgentDown()) reply = `Agent is already down${since()}.`
+    else {
+      setAgentDown(true)
+      reply = 'Agent spun down. I will not answer anyone (triggers, replies, AI schedules) until "@server_room spin up agent". Messages are still being saved.'
+    }
+  } else if (cmd.command === 'up') {
+    if (!isAgentDown()) reply = 'Agent is already up.'
+    else {
+      setAgentDown(false)
+      reply = 'Agent is back up.'
+    }
+  } else if (cmd.command === 'status') {
+    reply = isAgentDown() ? `Agent is DOWN${since()}.` : 'Agent is UP.'
+  } else {
+    reply = 'Commands: "@server_room spin down agent", "@server_room spin up agent", "@server_room status".'
+  }
+  logger.info({ chatId, command: cmd.command, down: isAgentDown() }, 'server_room command')
+  try {
+    await sendText(chatId, reply, m)
+  } catch (err) {
+    logger.warn({ chatId, err: err.message }, 'server_room reply not sent')
   }
 }
 
@@ -49,8 +80,13 @@ async function handleOne(m, upsertType, sock) {
     upsertChat(info.chatId, { name: !info.isGroup && !info.fromMe ? info.senderName : null, isGroup: info.isGroup })
     return
   }
+  // owner kill switch, checked before anything else can trigger the AI; old ones after a reconnect are ignored
+  const control = parseServerRoom(info.text)
+  const ownerControl = control && !sentIds.has(info.id) && !isStale(info.ts || nowSec(), nowSec(), settings.get('STALE_MESSAGE_SEC')) &&
+    isOwner(info, sentIds, settings.getList('OWNER_JIDS'))
   if (!chat.enabled) {
     if (!chat.name && !info.isGroup && !info.fromMe && info.senderName) upsertChat(chat.chat_id, { name: info.senderName })
+    if (ownerControl) await serverRoom(control, chat.chat_id, m)
     return
   }
   const chatId = chat.chat_id
@@ -77,6 +113,13 @@ async function handleOne(m, upsertType, sock) {
 
   // 5. never answer ourselves
   if (isBot) return
+
+  // 5b. @server_room: the owner's command runs; anyone else's is stored and ignored
+  if (control) {
+    if (ownerControl) await serverRoom(control, chatId, m)
+    else logger.info({ chatId }, 'server_room from a non-owner ignored')
+    return
+  }
 
   // 6. trigger: words anywhere, a real @mention of the bot's number, or a reply to a bot message
   let prompt = null
@@ -107,8 +150,11 @@ async function handleOne(m, upsertType, sock) {
     imagePath = await photo
     if (!imagePath) imageNote = 'The photo in this message could not be stored.'
   } else if (info.quotedId && info.quotedIsImage) {
-    imagePath = getMessage(chatId, info.quotedId)?.media_path || null
+    const quotedRow = getMessage(chatId, info.quotedId)
+    imagePath = quotedRow?.media_path || null
     if (!imagePath) imageNote = 'The quoted photo is not available (too large, expired or deleted). Answer from the text and say so.'
+    // replying to the bot's own picture: reuse it only to change that picture, not for every new scene
+    else if (quotedRow?.is_bot) imageNote = 'The attached picture is one you (the bot) made earlier. Pass it to edit_image only if the user asks to change that picture; for a new scene, leave it out.'
   }
 
   // 9. dispatch (not awaited: one slow AI call must not hold up the rest of the batch)

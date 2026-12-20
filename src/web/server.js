@@ -10,7 +10,10 @@ import { login, logout, loginLimiter, requireAuth, requireJson } from './auth.js
 import { wa, relink, reconnect } from '../whatsapp/socket.js'
 import { syncGroups, joinByInvite, upsertSelfChats } from '../whatsapp/groups.js'
 import { sendText } from '../whatsapp/send.js'
-import { listChats, getChat, updateChat } from '../repos/chats.js'
+import { listChats, getChat, updateChat, isAgentDown, setAgentDown, agentDownSince } from '../repos/chats.js'
+import { listRefs, refCounts, getRef, createRef, updateRef, deleteRef, refreshTiles, tilesOf, MAX_REFS, MAX_REF_DESCRIPTION } from '../repos/library.js'
+import { listNotes, noteCounts, addNote, deleteNote, memoryTokens, MEMORY_TOKEN_CAP } from '../repos/memory.js'
+import { absMedia } from '../media/photos.js'
 import { purgeChat, countByChat, recentMessages } from '../repos/messages.js'
 import { todayByStatus, countOkToday, usage as usageStats, recentCalls } from '../repos/aiCalls.js'
 import { listSchedules, getSchedule, createSchedule, updateSchedule, deleteSchedule } from '../repos/schedules.js'
@@ -30,7 +33,10 @@ export function createApp() {
   const app = express()
   if (config.trustProxy) app.set('trust proxy', 1) // one hop: Caddy
   app.disable('x-powered-by')
-  app.use(express.json({ limit: '1mb' }))
+  // library uploads carry a base64 image (the page shrinks it first); everything else stays at 1 MB
+  const smallJson = express.json({ limit: '1mb' })
+  const uploadJson = express.json({ limit: '12mb' })
+  app.use((req, res, next) => (/^\/api\/(chats\/[^/]+\/library|library\/\d+)$/.test(req.path) ? uploadJson : smallJson)(req, res, next))
   app.use((_req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -58,6 +64,7 @@ export function createApp() {
       aiReady: !!settings.get('GEMINI_API_KEY'),
       tracing: tracingEnabled(),
       imageProvider: settings.get('IMAGE_PROVIDER'),
+      agent: { down: isAgentDown(), since: agentDownSince() },
       resources: {
         dataBytes: guardUsage.dataBytes,
         dataBudgetBytes: settings.get('DATA_BUDGET_MB') * 1024 * 1024,
@@ -68,6 +75,13 @@ export function createApp() {
       events: listEvents().slice(0, 10),
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     })
+  })
+
+  // kill switch, same as "@server_room spin down agent" / "spin up agent"
+  api.post('/agent', (req, res) => {
+    if (typeof req.body?.down !== 'boolean') return bad(res, 'down must be true or false')
+    setAgentDown(req.body.down)
+    res.json({ down: isAgentDown(), since: agentDownSince() })
   })
 
   api.post('/whatsapp/relink', async (_req, res) => {
@@ -82,8 +96,10 @@ export function createApp() {
   // ---------- chats ----------
   api.get('/chats', (_req, res) => {
     const counts = countByChat()
+    const refs = refCounts()
+    const notes = noteCounts()
     const selfIds = new Set(wa.selfIds)
-    res.json(listChats().map((c) => ({ ...c, messages: counts[c.chat_id] || 0, is_self: selfIds.has(c.chat_id) })))
+    res.json(listChats().map((c) => ({ ...c, messages: counts[c.chat_id] || 0, refs: refs[c.chat_id] || 0, notes: notes[c.chat_id] || 0, is_self: selfIds.has(c.chat_id) })))
   })
   api.post('/chats/sync', async (_req, res) => {
     if (wa.status !== 'connected') return bad(res, 'WhatsApp is not connected')
@@ -124,6 +140,77 @@ export function createApp() {
     } catch (err) {
       bad(res, err.message)
     }
+  })
+
+  // ---------- reference library (max 3 images per chat) ----------
+  const refOut = (r) => ({
+    id: r.id, chat_id: r.chat_id, name: r.name, description: r.description, bytes: r.bytes, updated_at: r.updated_at,
+    url: `/api/library/${r.id}/image?v=${r.updated_at}`,
+    tiles: tilesOf(r).map((t, i) => ({ label: t.label, url: `/api/library/${r.id}/tiles/${i}?v=${r.updated_at}` })),
+    tileError: r.tileError || null,
+  })
+  api.get('/chats/:id/library', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    res.json({ max: MAX_REFS, maxDescription: MAX_REF_DESCRIPTION, items: listRefs(id).map(refOut) })
+  })
+  api.post('/chats/:id/library', async (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    const out = await createRef(id, req.body || {})
+    if (typeof out === 'string') return bad(res, out)
+    measureData()
+    res.json(refOut(out))
+  })
+  api.patch('/library/:rid', async (req, res) => {
+    const out = await updateRef(Number(req.params.rid), req.body || {})
+    if (typeof out === 'string') return bad(res, out, out.startsWith('Unknown') ? 404 : 400)
+    measureData()
+    res.json(refOut(out))
+  })
+  api.delete('/library/:rid', (req, res) => {
+    if (!deleteRef(Number(req.params.rid))) return bad(res, 'Unknown reference image', 404)
+    measureData()
+    res.json({ ok: true })
+  })
+  // re-run the collage split (one Gemini call)
+  api.post('/library/:rid/tiles', async (req, res) => {
+    const out = await refreshTiles(Number(req.params.rid))
+    if (typeof out === 'string') return bad(res, out, out.startsWith('Unknown') ? 404 : 400)
+    measureData()
+    res.json(refOut(out))
+  })
+  api.get('/library/:rid/tiles/:i', (req, res) => {
+    const t = tilesOf(getRef(Number(req.params.rid)))[Number(req.params.i)]
+    if (!t || !fs.existsSync(absMedia(t.path))) return bad(res, 'Not found', 404)
+    res.sendFile(absMedia(t.path))
+  })
+  api.get('/library/:rid/image', (req, res) => {
+    const r = getRef(Number(req.params.rid))
+    if (!r || !fs.existsSync(absMedia(r.path))) return bad(res, 'Not found', 404)
+    res.sendFile(absMedia(r.path))
+  })
+
+  // ---------- long-term memory (1500 tokens per chat) ----------
+  const memoryOut = (id) => ({ cap: MEMORY_TOKEN_CAP, used: memoryTokens(id), notes: listNotes(id) })
+  api.get('/chats/:id/memory', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    res.json(memoryOut(id))
+  })
+  api.post('/chats/:id/memory', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    const r = addNote(id, req.body?.text, 'Owner (web)')
+    if (r.error === 'full') return bad(res, `Memory is full (${r.used} of ${r.cap} tokens). Delete a note first.`)
+    if (r.error === 'too_long') return bad(res, 'Keep a note under 500 characters')
+    if (r.error) return bad(res, 'Write the note first')
+    res.json(memoryOut(id))
+  })
+  api.delete('/memory/:nid', (req, res) => {
+    const row = deleteNote(Number(req.params.nid))
+    if (!row) return bad(res, 'Unknown note', 404)
+    res.json(memoryOut(row.chat_id))
   })
 
   // ---------- schedules ----------
@@ -177,7 +264,9 @@ export function createApp() {
     const { chatId, prompt, sendToChat } = req.body || {}
     if (!String(prompt || '').trim()) return bad(res, 'Prompt is required')
     const r = await runAgent({ source: 'web', chatId: chatId || null, prompt: String(prompt).trim(), sendToChat: !!sendToChat, senderName: 'Owner (web)' })
-    res.json({ ...r, imageUrl: r.imageFile ? `/api/files/${encodeURIComponent(path.basename(r.imageFile))}` : null })
+    const url = (f) => `/api/files/${encodeURIComponent(path.basename(f))}`
+    const { outputs, ...rest } = r
+    res.json({ ...rest, imageUrl: r.imageFile ? url(r.imageFile) : null, imageUrls: (r.imageFiles || []).map(url) })
   })
   api.get('/files/:name', (req, res) => {
     const name = path.basename(req.params.name)
@@ -223,6 +312,7 @@ export function createApp() {
   app.use((err, _req, res, _next) => {
     log.error({ err: err.message }, 'web error')
     if (err.type === 'entity.parse.failed') return bad(res, 'Invalid JSON')
+    if (err.type === 'entity.too.large') return bad(res, 'Upload too large', 413)
     res.status(500).json({ error: 'Server error' })
   })
   return app

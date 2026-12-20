@@ -76,7 +76,7 @@ if [ "$USED" -gt 50 ]; then
 fi
 EOF
 
-# ---- nightly backup of data/ (db snapshot + WhatsApp login) to Object Storage ----
+# ---- nightly backup of data/ (db snapshot + WhatsApp login + reference library) to Object Storage ----
 # /etc/awic/backup.env (root-only, written by scripts/deploy-oci.sh) holds BACKUP_URL.
 cat > /usr/local/bin/awic-backup <<'EOF'
 #!/bin/bash
@@ -101,7 +101,9 @@ trap 'rm -f "$TMP"; rm -rf "$APP/data/.backup"' EXIT
 # WhatsApp rewrites auth/ constantly, which makes tar fail ("file changed as we read it"):
 # archive a copy taken a moment earlier instead (same layout in the archive: auth/ at the top).
 cp -a "$APP/data/auth" "$APP/data/.backup/auth"
-tar -czf "$TMP" -C "$APP/data" .backup/awic.db -C "$APP/data/.backup" auth
+# the per-chat reference library (a few small JPEGs) goes in too, when there is one
+LIB=(); [ -d "$APP/data/library" ] && LIB=(library)
+tar -czf "$TMP" -C "$APP/data" .backup/awic.db "${LIB[@]}" -C "$APP/data/.backup" auth
 SIZE_MB=$(( $(stat -c %s "$TMP") / 1048576 ))
 if [ "$SIZE_MB" -gt "$MAX_MB" ]; then
   echo "backup is ${SIZE_MB} MB (> ${MAX_MB} MB), not uploaded" >&2; exit 1

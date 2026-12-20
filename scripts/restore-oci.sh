@@ -7,10 +7,12 @@
 #
 # After a reclaimed/deleted VM:  cd infra/oci && terraform apply,
 #   then scripts/deploy-oci.sh (code only), then this script.
+# Without Terraform state on this machine, pass both: AWIC_VM_IP=… AWIC_BACKUP_URL=… scripts/restore-oci.sh
+# (the backup URL is also on the VM:  ssh ubuntu@<VM> sudo cat /etc/awic/backup.env)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TF="${TERRAFORM:-terraform}"
-BACKUP_URL=$("$TF" -chdir=infra/oci output -raw backup_url)
+BACKUP_URL="${AWIC_BACKUP_URL:-$("$TF" -chdir=infra/oci output -raw backup_url)}"
 
 LIST=$(curl -fsS "${BACKUP_URL}?fields=name,size,timeModified")
 pick_newest() {
@@ -36,10 +38,10 @@ for o in sorted(json.load(sys.stdin).get("objects", []), key=lambda o: o.get("ti
   *) NAME="$1" ;;
 esac
 
-IP=$("$TF" -chdir=infra/oci output -raw public_ip)
+IP="${AWIC_VM_IP:-$("$TF" -chdir=infra/oci output -raw public_ip)}"
 SSH=(ssh -o StrictHostKeyChecking=accept-new "ubuntu@$IP")
 echo "→ Restoring $NAME to $IP"
-read -r -p "This replaces the VM's database and WhatsApp login (the current ones are kept as data.before-restore-*). Continue? [y/N] " ok
+read -r -p "This replaces the VM's database, WhatsApp login and reference library (the current ones are kept as data.before-restore-*). Continue? [y/N] " ok
 [[ "$ok" == [yY] ]] || exit 1
 
 curl -fsS "${BACKUP_URL}${NAME}" | "${SSH[@]}" '
@@ -48,7 +50,7 @@ cd ~/awic
 sudo docker compose stop bot </dev/null >/dev/null 2>&1 || true
 STAMP=$(date +%Y%m%d-%H%M%S)
 sudo mkdir -p "data.before-restore-$STAMP" </dev/null
-sudo sh -c "mv data/awic.db* data/auth data.before-restore-$STAMP/ 2>/dev/null || true" </dev/null
+sudo sh -c "mv data/awic.db* data/auth data/library data.before-restore-$STAMP/ 2>/dev/null || true" </dev/null
 sudo mkdir -p data </dev/null
 sudo tar -xzf - -C data
 sudo mv data/.backup/awic.db data/awic.db

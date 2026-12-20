@@ -10,6 +10,7 @@ import { reserve, release } from '../guard.js'
 
 const IMAGE_TIMEOUT_MS = 90_000
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // largest provider answer we accept (base64 JSON is ~1.4x the image)
+export const MAX_INPUT_IMAGES = 4 // FLUX.2 klein: "provided too many input images. max=4"
 
 /** Reads a fetch body, refusing more than MAX_IMAGE_BYTES * 1.5 (declared or real). */
 async function readCapped(res, provider) {
@@ -57,17 +58,14 @@ async function pollinations(prompt) {
 
 /**
  * Cloudflare Workers AI. flux-1-schnell (and most models) take JSON; FLUX.2 models take
- * multipart form fields. The answer is JSON ({ result: { image: base64 } }) or, for some
- * models, raw image bytes.
+ * multipart form fields, plus input_image_0..3 for image-to-image. The answer is JSON
+ * ({ result: { image: base64 } }) or, for some models, raw image bytes.
  */
-async function cloudflare(prompt) {
-  const account = String(settings.get('CLOUDFLARE_ACCOUNT_ID') || '').trim()
-  const token = String(settings.get('CLOUDFLARE_API_TOKEN') || '').trim()
+async function cloudflare(prompt, { model, account, token, inputs = [] }) {
   if (!account || !token) {
     throw new AgentError('error', 'Cloudflare account ID or API token missing', { publicText: 'Image generation is not set up yet.' })
   }
   const base = settings.get('CLOUDFLARE_BASE_URL').replace(/\/+$/, '')
-  const model = String(settings.get('CLOUDFLARE_IMAGE_MODEL')).trim().replace(/^\/+/, '')
   const text = prompt.slice(0, 2048) // flux-1-schnell maxLength
 
   let body
@@ -76,6 +74,9 @@ async function cloudflare(prompt) {
     body.append('prompt', text)
     body.append('width', '1024')
     body.append('height', '1024')
+    inputs.slice(0, MAX_INPUT_IMAGES).forEach((buf, i) => body.append(`input_image_${i}`, new Blob([buf], { type: 'image/jpeg' }), `input-${i}.jpg`))
+  } else if (inputs.length) {
+    throw new AgentError('error', `${model} does not take input images`, { publicText: 'Image editing is not set up (needs a FLUX.2 model).' })
   } else {
     body = JSON.stringify({ prompt: text })
   }
@@ -92,6 +93,10 @@ async function cloudflare(prompt) {
   const json = await readJson(res, 'Cloudflare')
   if (!res.ok || json.success === false) {
     const msg = (json.errors || []).map((e) => `${e.code ?? ''} ${e.message ?? ''}`.trim()).join('; ') || JSON.stringify(json)
+    // 3030 "Your output has been flagged" (or the input): the safety filter, not a fault
+    if (/\b3030\b|flagged/i.test(msg)) {
+      throw new AgentError('blocked', `Cloudflare: ${msg.slice(0, 300)}`, { publicText: 'The image model flagged that one. Try rewording it.' })
+    }
     // 429 or "daily free allocation" errors are mapped to rate_limited by toAgentError
     throw httpError('Cloudflare', res.status, msg)
   }
@@ -100,6 +105,28 @@ async function cloudflare(prompt) {
   const buffer = Buffer.from(b64, 'base64')
   const mimeType = buffer[0] === 0x89 ? 'image/png' : buffer[0] === 0x52 ? 'image/webp' : 'image/jpeg'
   return { buffer, mimeType, model: `cloudflare/${model}` }
+}
+
+const trimSetting = (key) => String(settings.get(key) || '').trim()
+
+/** Text-to-image settings, or image-to-image ones (own model, optional second account). */
+function cloudflareTarget(edit) {
+  if (!edit) {
+    return { model: trimSetting('CLOUDFLARE_IMAGE_MODEL').replace(/^\/+/, ''), account: trimSetting('CLOUDFLARE_ACCOUNT_ID'), token: trimSetting('CLOUDFLARE_API_TOKEN') }
+  }
+  const ownAccount = trimSetting('CLOUDFLARE_EDIT_ACCOUNT_ID')
+  const ownToken = trimSetting('CLOUDFLARE_EDIT_API_TOKEN')
+  const second = ownAccount && ownToken
+  return {
+    model: trimSetting('CLOUDFLARE_EDIT_MODEL').replace(/^\/+/, ''),
+    account: second ? ownAccount : trimSetting('CLOUDFLARE_ACCOUNT_ID'),
+    token: second ? ownToken : trimSetting('CLOUDFLARE_API_TOKEN'),
+  }
+}
+
+/** True when image-to-image can run: the Cloudflare provider and a FLUX.2 edit model. */
+export function editAvailable() {
+  return settings.get('IMAGE_PROVIDER') === 'cloudflare' && /flux-2/i.test(trimSetting('CLOUDFLARE_EDIT_MODEL'))
 }
 
 async function gemini(prompt) {
@@ -129,13 +156,17 @@ async function gemini(prompt) {
 
 /**
  * Generates and stores an image. Returns { file (relative to DATA_DIR), mimeType, model, bytes }.
+ * `inputs` (JPEG buffers, max 4) makes it image-to-image on the Cloudflare edit model.
  * Room in data/ is reserved BEFORE the (possibly paid) provider call, so a full disk never
  * wastes one; the reservation is trimmed to the real size afterwards.
  */
-export async function generateImage(prompt) {
+export async function generateImage(prompt, { inputs = [] } = {}) {
   const provider = settings.get('IMAGE_PROVIDER')
   if (!['cloudflare', 'pollinations', 'gemini'].includes(provider)) {
     throw new AgentError('error', 'Image generation is off', { publicText: 'Image generation is off. Turn it on in Settings.' })
+  }
+  if (inputs.length && !editAvailable()) {
+    throw new AgentError('error', 'Image-to-image needs the Cloudflare provider and a FLUX.2 edit model', { publicText: 'Image editing is not set up yet.' })
   }
   if (!(await reserve(MAX_IMAGE_BYTES))) {
     throw new AgentError('error', 'data/ storage budget is full', { publicText: 'Storage is full right now, try again later.' })
@@ -143,7 +174,7 @@ export async function generateImage(prompt) {
   let written = 0
   try {
     let out
-    if (provider === 'cloudflare') out = await cloudflare(prompt)
+    if (provider === 'cloudflare') out = await cloudflare(prompt, { ...cloudflareTarget(inputs.length > 0), inputs })
     else if (provider === 'pollinations') out = await pollinations(prompt)
     else out = await gemini(prompt)
     if (out.buffer.length > MAX_IMAGE_BYTES) throw new AgentError('error', `image too large (${out.buffer.length} bytes)`, { publicText: "Couldn't make that image." })

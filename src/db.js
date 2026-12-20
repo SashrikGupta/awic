@@ -3,7 +3,7 @@ import path from 'node:path'
 import Database from 'better-sqlite3'
 
 // Append-only list: each entry upgrades user_version by one.
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `
   CREATE TABLE chats (
     chat_id     TEXT PRIMARY KEY,
@@ -73,6 +73,39 @@ const MIGRATIONS = [
   `
   ALTER TABLE chats ADD COLUMN trigger_words TEXT;
   ALTER TABLE chats ADD COLUMN system_prompt TEXT;
+  `,
+  // 3: per-chat reference library (max 3 images, owner-managed) and long-term memory notes;
+  // the per-chat daily cap goes from 50 to 100 (only rows still on the old default)
+  `
+  CREATE TABLE ref_images (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id     TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL,
+    path        TEXT NOT NULL,
+    bytes       INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_ref_images_name ON ref_images (chat_id, name COLLATE NOCASE);
+
+  CREATE TABLE memory_notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id     TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,
+    added_by    TEXT,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE INDEX idx_memory_notes_chat ON memory_notes (chat_id);
+
+  UPDATE chats SET daily_cap = 100 WHERE daily_cap = 50;
+  UPDATE settings SET value = '100' WHERE key = 'DEFAULT_CHAT_DAILY_CAP' AND value = '50';
+  `,
+  // 4: labelled tiles cut out of a library collage (JSON [{ label, path, bytes, box }]),
+  // and what an image call actually sent (inputs + final prompt) for debugging
+  `
+  ALTER TABLE ref_images ADD COLUMN tiles TEXT;
+  ALTER TABLE ai_calls ADD COLUMN detail TEXT;
   `,
 ]
 

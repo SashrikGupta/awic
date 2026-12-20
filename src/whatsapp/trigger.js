@@ -56,6 +56,21 @@ export function looksLikeImageRequest(text) {
 export const isStale =(tsSec, nowSec, maxAgeSec) => nowSec - tsSec > maxAgeSec
 
 /**
+ * Owner control messages: "@server_room spin down agent", "@server_room spin up agent",
+ * "@server_room status". Returns { command: 'down' | 'up' | 'status' | 'help' } or null
+ * when the message does not start with @server_room.
+ */
+export function parseServerRoom(text) {
+  const m = /^\s*@server[_ ]?room\b[\s,:;.!-]*(.*)$/is.exec(String(text || ''))
+  if (!m) return null
+  const rest = m[1].toLowerCase()
+  if (/\b(spin\s*down|shut\s*down|down|stop|pause|off|sleep|disable)\b/.test(rest)) return { command: 'down' }
+  if (/\b(spin\s*up|up|start|resume|on|wake|enable)\b/.test(rest)) return { command: 'up' }
+  if (/\b(status|state|check)\b/.test(rest)) return { command: 'status' }
+  return { command: 'help' }
+}
+
+/**
  * Owner check for both phases:
  *  - shared number: our own (fromMe) messages that the bot did not send
  *  - dedicated number: sender phone JID or LID listed in OWNER_JIDS
