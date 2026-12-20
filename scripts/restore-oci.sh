@@ -41,7 +41,7 @@ esac
 IP="${AWIC_VM_IP:-$("$TF" -chdir=infra/oci output -raw public_ip)}"
 SSH=(ssh -o StrictHostKeyChecking=accept-new "ubuntu@$IP")
 echo "→ Restoring $NAME to $IP"
-read -r -p "This replaces the VM's database, WhatsApp login and reference library (the current ones are kept as data.before-restore-*). Continue? [y/N] " ok
+read -r -p "This replaces the VM's database, WhatsApp login, reference library and stickers (the current ones are kept as data.before-restore-*). Continue? [y/N] " ok
 [[ "$ok" == [yY] ]] || exit 1
 
 curl -fsS "${BACKUP_URL}${NAME}" | "${SSH[@]}" '
@@ -50,7 +50,7 @@ cd ~/awic
 sudo docker compose stop bot </dev/null >/dev/null 2>&1 || true
 STAMP=$(date +%Y%m%d-%H%M%S)
 sudo mkdir -p "data.before-restore-$STAMP" </dev/null
-sudo sh -c "mv data/awic.db* data/auth data/library data.before-restore-$STAMP/ 2>/dev/null || true" </dev/null
+sudo sh -c "mv data/awic.db* data/auth data/library data/stickers data.before-restore-$STAMP/ 2>/dev/null || true" </dev/null
 sudo mkdir -p data </dev/null
 sudo tar -xzf - -C data
 sudo mv data/.backup/awic.db data/awic.db

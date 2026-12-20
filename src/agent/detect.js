@@ -2,8 +2,7 @@
 // into its own tile. Image-to-image models mix people up when given a whole collage, but keep
 // them well from single-subject crops, so the agent sends only the tiles a picture needs.
 import { Jimp } from 'jimp'
-import * as settings from '../settings.js'
-import { AgentError } from './llm.js'
+import { geminiGenerate } from './gemini.js'
 
 const DETECT_TIMEOUT_MS = 60_000
 export const MAX_TILES = 12
@@ -41,30 +40,11 @@ export function parseDetections(text) {
 
 /** Ask Gemini for the labelled subjects in a JPEG. Returns { tiles, usage }. */
 export async function detectTiles(jpeg) {
-  const key = settings.get('GEMINI_API_KEY')
-  if (!key) throw new AgentError('error', 'No Gemini API key set', { publicText: 'AI is not set up yet.' })
-  const base = (settings.get('GEMINI_BASE_URL') || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '')
-  const model = settings.get('GEMINI_MODEL')
-  const res = await fetch(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ inline_data: { mime_type: 'image/jpeg', data: jpeg.toString('base64') } }, { text: PROMPT }] }],
-      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096 },
-    }),
-    signal: AbortSignal.timeout(DETECT_TIMEOUT_MS),
-  })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const err = new Error(`Gemini ${res.status}: ${String(body?.error?.message || '').slice(0, 300)}`)
-    err.status = res.status
-    throw err
-  }
-  const text = (body?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('')
-  return {
-    tiles: parseDetections(text),
-    usage: { input: body?.usageMetadata?.promptTokenCount ?? null, output: body?.usageMetadata?.candidatesTokenCount ?? null },
-  }
+  const { text, usage } = await geminiGenerate(
+    [{ inline_data: { mime_type: 'image/jpeg', data: jpeg.toString('base64') } }, { text: PROMPT }],
+    { json: true, maxOutputTokens: 4096, timeoutMs: DETECT_TIMEOUT_MS },
+  )
+  return { tiles: parseDetections(text), usage }
 }
 
 /** Cut each detected box (plus a small margin) out of the image. Returns JPEG buffers in order. */

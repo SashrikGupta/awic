@@ -6,16 +6,28 @@ export function formatRow(r, replyPrefix = '') {
   const name = r.is_bot ? 'AWIC' : r.sender_name || (r.from_me ? 'Owner' : userPart(r.sender_jid) || 'Someone')
   let text = r.text || ''
   if (r.is_bot && replyPrefix && text.startsWith(replyPrefix.trim())) text = text.slice(replyPrefix.trim().length)
+  // media is seen once, when it is part of a trigger; afterwards only a placeholder stays in history
   if (r.media_type === 'image') text = `[photo]${text ? ' ' + text : ''}`
   return `[${hhmm(r.ts)}] ${name}: ${text}`.replace(/\s+/g, ' ').trim()
 }
 
-export function buildContext(rows, maxChars, replyPrefix = '') {
+/**
+ * The recent rows as text, trimmed from the oldest end to fit maxChars. Returns
+ * { text, firstTs }: firstTs is the time of the oldest row kept (everything before it is
+ * outside the context, which is what the rolling summary covers).
+ */
+export function contextWindow(rows, maxChars, replyPrefix = '') {
   const lines = rows.map((r) => formatRow(r, replyPrefix))
+  let first = 0
   let total = lines.reduce((n, l) => n + l.length + 1, 0)
-  while (lines.length > 1 && total > maxChars) total -= lines.shift().length + 1
-  if (lines.length === 1 && lines[0].length > maxChars) lines[0] = lines[0].slice(-maxChars)
-  return lines.join('\n')
+  while (lines.length - first > 1 && total > maxChars) total -= lines[first++].length + 1
+  const kept = lines.slice(first)
+  if (kept.length === 1 && kept[0].length > maxChars) kept[0] = kept[0].slice(-maxChars)
+  return { text: kept.join('\n'), firstTs: rows[first]?.ts ?? null }
+}
+
+export function buildContext(rows, maxChars, replyPrefix = '') {
+  return contextWindow(rows, maxChars, replyPrefix).text
 }
 
 export function buildUserText({ history, prompt, senderName, quotedText, imageNote, source }) {

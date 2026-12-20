@@ -31,6 +31,7 @@ before(async () => {
   cookie = r.headers.get('set-cookie').split(';')[0]
 })
 after(() => {
+  server.closeAllConnections?.()
   server.close()
   fs.rmSync(dataDir, { recursive: true, force: true })
 })

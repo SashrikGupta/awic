@@ -4,6 +4,8 @@ One Node.js process: Baileys (WhatsApp) + LangGraph/LangChain (Gemini) + SQLite 
 
 Everything you tune lives in the database and is edited on the web page: API keys, model, system prompt, trigger words, LangSmith tracing, image generation, limits and schedules. `.env` is optional and only holds deployment settings.
 
+The web page is built like a phone app (Home · Chats · Learned · Try it · Settings, with Settings split into category pages, each with its own API keys). The same page runs inside the Android app in `android/` (see [Phone app](#phone-app-android)).
+
 > **New machine?** [SETUP.md](SETUP.md) covers running it with or without Docker, connecting to and monitoring the Oracle VM, pulling the live database, and which files to carry over (none of the API keys: they live in the VM's database).
 
 ## Run locally (no Docker)
@@ -14,9 +16,9 @@ npm start                 # or: npm run dev  (restarts on file changes)
 ```
 
 1. Open http://localhost:3000 and log in with password **19092004**.
-2. **Dashboard**: scan the QR with WhatsApp → Settings → Linked devices → Link a device. The QR is also printed in the terminal.
-3. **Settings → AI model**: paste your Gemini API key from https://aistudio.google.com. Use a project with **no billing linked**. Optionally edit the system prompt.
-4. **Chats**: turn on **⭐ You (self-chat)**. Groups show up after connecting; you can also press "Sync groups" or join one from an invite link.
+2. **Home**: scan the QR with WhatsApp → Settings → Linked devices → Link a device. The QR is also printed in the terminal.
+3. **Settings → Text model → Add a key**: paste your Gemini API key from https://aistudio.google.com. Use a project with **no billing linked**. Optionally edit the system prompt.
+4. **Chats**: open **⭐ You (self-chat)** and turn on **Bot active here**. Groups show up after connecting; you can also tap ⟳ to sync them or ＋ to join one from an invite link.
 5. On your phone, message yourself: `@awic bot what's a good name for a cat?`
 
 > The project sits inside OneDrive. OneDrive syncing the live SQLite/WhatsApp files can cause "file busy" errors. If you see them, set `DATA_DIR` in `.env` to a folder outside OneDrive (e.g. `C:/awic-data`).
@@ -42,17 +44,42 @@ The page is at http://localhost:3000 (bound to 127.0.0.1 only). All state lives 
 | `@awic make this photo a cartoon` on/replying to a photo, or `@awic put person C from people at location 2` | Edits the photo or uses the chat's reference library (image-to-image) |
 | `@awic remember that standup is at 10:30` / `@awic forget note 3` | Saves / deletes a long-term note for that chat |
 | `@server_room spin down agent` / `spin up agent` / `status` (owner only) | Kill switch: while down the bot answers nothing anywhere, messages are still stored |
-| A schedule fires | **AI prompt**: runs the prompt and posts the answer. **Fixed message**: sends the text as-is |
+| A schedule fires | **AI prompt**: runs the prompt and posts the answer. **Fixed message**: sends the text as-is. Either can go out as a voice note |
+| Send a voice note replying to the bot, or reply to a voice note with `@awic …` (voice notes on) | Listens to it once and **always answers with a voice note** |
+| `@awic bol ke batao …` / "voice note bhejo" (voice notes on) | Answers by voice; otherwise it stays in text |
+| Send stickers in an enabled chat (sticker learning on) | Saves each new sticker and learns what it means; the bot may reply with one when it fits perfectly (sticker replies on) |
 
 - **Deny by default.** Nothing is stored or answered in a chat until you enable it. In **Owner only** mode, only your own messages trigger it; **Everyone** lets anyone in the chat use it.
 - Every bot message starts with 🤖, which is also how the bot ignores its own messages.
 - Triggers older than 5 minutes are ignored, so backlog after a restart never fires.
 - Limits: 30 s per-user cooldown, 100 calls per chat per day, 200 calls per day overall, 50 text-to-image and 25 image-to-image per day (UTC day, matching Cloudflare's reset), at most 3 tool calls and 2 images per message, and one AI call at a time. Prompts are cut at 2,000 characters. "Too fast" / "limit reached" notices are sent at most once per window and at most 20 a day per chat, so spam can't make the bot spam back. All limits are editable, each within a fixed safe range.
-- Text and photos are stored, kept for 30 days. Video, audio, documents and stickers are recorded only as placeholders like `[video]`.
+- Text and photos are stored, kept for 30 days. Video, audio and documents are recorded only as placeholders like `[video]` or `[voice note]`. A voice note is downloaded only when it is part of a trigger, heard once, and deleted; history keeps `[voice note]`. Learned stickers show as `[sticker: meaning]`. No media bytes ever go into history or summaries.
+
+## Features (each has its own switch, all off by default)
+
+Home → **Features**, or Settings → Features. Turn one on, test it in your self-chat, then the next.
+
+| Switch | What it does | Needs |
+| --- | --- | --- |
+| Self-learning summary | When a chat has more history than fits in the recent window, the older part is folded into a running summary (one background AI call) that the bot reads before every answer. View, edit, rebuild, download (`.md`) or clear it under Chats → a chat → Memory | Gemini key |
+| Learn stickers | New stickers sent in an enabled chat are saved (`data/stickers/`) and one vision call learns their meaning. Known stickers just count their uses. At most 20 new ones a day, 60 per chat (least-used dropped) | Gemini key |
+| Reply with stickers | The bot may add **one** sticker to a reply, only when it rates the fit 9/10 or more, at most 2 per chat per hour, never from schedules. Learned stickers plus the starter pack (Learned → Make starter stickers: 12 original reaction stickers drawn with your image provider) | Stickers |
+| Voice notes | ElevenLabs text-to-speech (`eleven_v3` by default, with emotion tags like `[laughs]`; `eleven_v4` and `eleven_multilingual_v2` selectable). The bot speaks only when asked or when it clearly fits, and always when triggered by a voice note. 500 characters a day by default (the free plan is about 10,000 a month). Pick a voice and test it in Settings → Voice notes | ElevenLabs key |
+| Groq backup | When every Gemini key fails (limit, outage, bad key), Groq `openai/gpt-oss-120b` answers instead. Reads text only: images and audio become a note | Groq key |
+| OpenRouter backup | The last layer, after Groq. Default `nvidia/nemotron-3.5-super-vl:free` | OpenRouter key |
+
+## API keys
+
+Settings → **API keys** lists every provider; each category page (Text model, Backup models, Voice notes, Images) also shows its own keys. Add as many keys per provider as you like (up to 20), test each with a free call, rename, reorder, switch off or delete them.
+
+- A call starts with the key that worked last. On a rate limit, quota, bad key, timeout or server error it moves to the next key, and stops after **one full round**. A safety block never moves on (every key would fail the same way).
+- Then the chat reply falls back: Gemini keys → Groq keys (if on) → OpenRouter keys (if on) → an error notice. Try it shows 🛟 and the model when a backup answered.
+- Gemini's free limits are per Google Cloud project, so extra Gemini keys only add capacity if they come from different projects.
+- `node src/tools/importKeys.js <file>` adds every `*KEY*` line of an env file to the matching pool (run it inside the container on the VM).
 
 ## Per-chat settings
 
-On the **Chats** tab, click a chat's name (or **⚙ Settings**) to give that group its own:
+On the **Chats** tab, tap a chat to give it its own:
 
 | Setting | Empty means |
 | --- | --- |
@@ -61,44 +88,46 @@ On the **Chats** tab, click a chat's name (or **⚙ Settings**) to give that gro
 | **Who can trigger it**: Owner only / Everyone | — |
 | **AI calls per day** | — |
 
-The chat's prompt also applies to schedules that post into it and to Playground runs aimed at it. Chats with their own trigger or prompt show a ⚡ / 🧠 badge in the list. "Use global trigger + prompt" clears both.
+The chat's prompt also applies to schedules that post into it and to Try it runs aimed at it. Empty fields mean the global value. The same page links to the chat's memory, stickers, reference images and stored messages (where you can also send a message as the bot), and can delete its stored messages.
 
 ## How the agent thinks
 
-One Gemini call per message (the orchestrator) gets five layers of context:
+One AI call per message (the orchestrator) gets these layers of context:
 
 1. **Instructions**: the chat's system prompt (or the global one) plus the tool rules
 2. **Long-term memory**: that chat's notes, at most 1,500 tokens
-3. **Reference library index**: names and descriptions of the chat's images (the images themselves are not sent to Gemini)
-4. **Short-term memory**: the last 25 messages
-5. **The current message**, with the attached or quoted photo
+3. **Summary of earlier chat** (self-learning summary on)
+4. **Reference library index**: names and descriptions of the chat's images (the images themselves are not sent to Gemini)
+5. **Stickers it may use** (sticker replies on): up to 25, most-used first
+6. **Short-term memory**: the last 25 messages
+7. **The current message**, with the attached or quoted photo or voice note
 
-It then answers in text or calls tools: `generate_image` (text-to-image, flux-1-schnell), `edit_image` (image-to-image, flux-2-klein-4b, up to 4 inputs: the photo and/or library images), and `update_memory` (offered only when the message explicitly asks to remember or forget something). A message that starts with an image word (`imagine …`) in a chat with no library and no photo skips Gemini and goes straight to the image model.
+It then answers in text or calls tools: `generate_image` (text-to-image, flux-1-schnell), `edit_image` (image-to-image, flux-2-klein-4b, up to 4 inputs: the photo and/or library images), `update_memory` (offered only when the message explicitly asks to remember or forget something), `reply_with_voice` and `send_sticker` (when those features are on). A message that starts with an image word (`imagine …`) in a chat with no library and no photo skips Gemini and goes straight to the image model.
 
 ### Reference library (per chat, owner only)
 
-Chats → **📚 Library & memory**: upload up to **3** images per chat, each with a **name** and a **description** (the bot chooses images by their text alone, so describe exactly what is in each). Make a collage, label every tile, and list the labels in the description, e.g. `A = Rahul (beard, glasses), B = Priya …`. The page shrinks uploads to 1024 px. Images can be renamed, re-described, replaced or deleted. The 4th input slot is kept for the photo in a message. A labelled collage is split into one tile per subject when it is uploaded: Gemini finds each label once, and the dialog shows the tiles with a **↻ Split tiles** button to redo it. The bot then sends klein only the subjects a picture needs (`org_people:Devam Patel`, max 4), opens the prompt with "a brand-new illustration with exactly N characters" (otherwise klein copies the first input), and switches a text-to-image call to image-to-image when the message names someone in the library. Replying to one of the bot's pictures edits it only when you ask to change it. Each image call's inputs and final prompt appear under "what was sent" in the dashboard's recent calls.
+Chats → a chat → **Reference images**: upload up to **3** images per chat, each with a **name** and a **description** (the bot chooses images by their text alone, so describe exactly what is in each). Make a collage, label every tile, and list the labels in the description, e.g. `A = Rahul (beard, glasses), B = Priya …`. The page shrinks uploads to 1024 px. Images can be renamed, re-described, replaced or deleted. The 4th input slot is kept for the photo in a message. A labelled collage is split into one tile per subject when it is uploaded: Gemini finds each label once, and the page shows the tiles with a **✂ Split tiles** button to redo it. The bot then sends klein only the subjects a picture needs (`org_people:Devam Patel`, max 4), opens the prompt with "a brand-new illustration with exactly N characters" (otherwise klein copies the first input), and switches a text-to-image call to image-to-image when the message names someone in the library. Replying to one of the bot's pictures edits it only when you ask to change it. Each image call's inputs and final prompt appear under "details" in Health → Recent AI calls.
 
 ### Long-term memory
 
-Notes are added only when someone explicitly asks ("remember …", "don't forget …", "yaad rakhna …") and removed on "forget …". There are at most 1,500 tokens per chat; when it is full, the bot asks for something to be forgotten first. The same dialog shows the notes, who added them, and lets you add or delete notes.
+Notes are added only when someone explicitly asks ("remember …", "don't forget …", "yaad rakhna …") and removed on "forget …". There are at most 1,500 tokens per chat; when it is full, the bot asks for something to be forgotten first. Chats → a chat → **Memory** shows the notes and who added them, lets you add or delete notes, and holds the running summary.
 
 ### Kill switch
 
-`@server_room spin down agent`, sent by you (the owner) in any known chat, stops every AI answer: triggers, replies, AI schedules and the Playground. `@server_room spin up agent` brings it back, and `@server_room status` reports the state. Messages are still stored while it is down, fixed-message schedules still send, and the state survives restarts. Anyone else's `@server_room` is ignored. The same switch is on the Dashboard (AI card).
+`@server_room spin down agent`, sent by you (the owner) in any known chat, stops every AI answer: triggers, replies, AI schedules and the Playground. `@server_room spin up agent` brings it back, and `@server_room status` reports the state. Messages are still stored while it is down, fixed-message schedules still send, and the state survives restarts. Anyone else's `@server_room` is ignored. The same switch is on Home (**Answering**).
 
 ## LangSmith tracing
 
-Settings → LangSmith tracing: paste the API key, set a project name, turn **Tracing on**. Every agent run (`route → context → orchestrator → tools`, or `route → tools` for `imagine …`) shows up as a trace. No restart is needed.
+Settings → Tracing: paste the API key, set a project name, turn **Tracing on**. Every agent run (`route → context → orchestrator → tools`, or `route → tools` for `imagine …`) shows up as a trace. No restart is needed.
 
 ## Image generation
 
-Settings → Image generation → Provider:
-- **cloudflare** (recommended): Workers AI. Paste your **account ID** and an **API token** with "Workers AI - Read" and "Workers AI - Edit" (Cloudflare dashboard → AI → Workers AI → "Use REST API" shows both). The free plan gives 10,000 Neurons a day, reset at 05:30 IST: about 57 images/day with `@cf/black-forest-labs/flux-1-schnell` (default), about 95 with `@cf/black-forest-labs/flux-2-klein-4b`. On the **Workers Free** plan, requests past the allowance fail until the reset and the bot says it hit the free limit. On **Workers Paid** they are billed instead, so stay on Free. The bot also stops on its own at **Images per day** (`IMAGE_DAILY_CAP`, default 50, counted on the UTC day), which keeps flux-1-schnell inside the free allowance.
+Settings → Images → Provider (the keys are on the same page):
+- **cloudflare** (recommended): Workers AI. Add your **account ID** and an **API token** with "Workers AI - Read" and "Workers AI - Edit" (Cloudflare dashboard → AI → Workers AI → "Use REST API" shows both). The free plan gives 10,000 Neurons a day, reset at 05:30 IST: about 57 images/day with `@cf/black-forest-labs/flux-1-schnell` (default), about 95 with `@cf/black-forest-labs/flux-2-klein-4b`. On the **Workers Free** plan, requests past the allowance fail until the reset and the bot says it hit the free limit. On **Workers Paid** they are billed instead, so stay on Free. The bot also stops on its own at **Images per day** (`IMAGE_DAILY_CAP`, default 50, counted on the UTC day), which keeps flux-1-schnell inside the free allowance.
 - **pollinations**: get a key at https://enter.pollinations.ai and paste it in. Model `flux` by default. Your balance is on that dashboard.
 - **gemini**: uses your Gemini key with `gemini-2.5-flash-image`. The free tier may have zero image quota.
 
-**Image-to-image** (photo edits and the reference library) always uses Cloudflare with **Image-to-image model** (`@cf/black-forest-labs/flux-2-klein-4b`, max 4 input images). It has its own cap, **Image-to-image per day** (`EDIT_DAILY_CAP`, default 25, about 190 Neurons each with 4 inputs). If both models share one Cloudflare account, keep the two caps low enough together for the free 10,000 Neurons, or paste a second free account's ID and token under "Second Cloudflare account" to give image-to-image its own allowance. When Cloudflare's safety filter flags an image, the bot says so and asks for a rewording.
+**Image-to-image** (photo edits and the reference library) always uses Cloudflare with **Image-to-image model** (`@cf/black-forest-labs/flux-2-klein-4b`, max 4 input images). It has its own cap, **Image-to-image per day** (`EDIT_DAILY_CAP`, default 25, about 190 Neurons each with 4 inputs). If both models share one Cloudflare account, keep the two caps low enough together for the free 10,000 Neurons, or add a second free account under "Cloudflare (image editing) keys" to give image-to-image its own allowance. When Cloudflare's safety filter flags an image, the bot says so and asks for a rewording.
 
 Ask in plain words: `@awic make an image of …`, `@awic give a diagram of this` (as a reply to a photo: Gemini describes the photo for the image model), or the short forms `@awic draw …` / `@awic imagine …` / `@awic /img …`. Questions *about* a photo ("what is in this image") get a text answer. Image models are poor at readable text, so diagrams come out approximate.
 
@@ -110,7 +139,25 @@ Ask in plain words: `@awic make an image of …`, `@awic give a diagram of this`
 | VM disk | 50% | Same cleanup (only when `data/` is a real share of the disk), plus hourly and daily host-side Docker/apt/journal pruning (from `cloud-init.sh` on Oracle, `startup.sh` on GCP) |
 | Memory | 512 MB container hard cap, no swap; 256 MB JS heap | At 80% caches are cleared; at 95% the bot restarts cleanly and Docker brings it back |
 
-Every cleanup or memory event shows on the Dashboard, goes to your WhatsApp self-chat (if it's enabled) and is logged.
+Every cleanup or memory event shows on Health, goes to your WhatsApp self-chat (if it's enabled) and is logged. Learned stickers count toward `data/` but are never cleaned up; they are limited by count instead.
+
+## Phone app (Android)
+
+`android/` is a small native app (about 250 KB, Android 8+) that shows this same web page full-screen, with haptics, the Android back button, photo uploads and downloads. It opens **its own SSH tunnel** (phone `127.0.0.1:38080` → VM `localhost:3000`, using [JSch](https://github.com/mwiede/jsch)), so no other app is needed and the page is never exposed to the internet.
+
+- **Its key:** on first launch the app makes an ECDSA key pair. The private half stays in the app's private storage and is never backed up (`allowBackup=false`).
+- **The server:** it checks the VM against the host key fingerprints baked in at build time. Without those, it trusts the first server it sees and remembers it.
+- **Staying connected:** it reconnects by itself when the network changes or the link drops. It closes the tunnel after 5 minutes in the background.
+
+1. Copy `android/local.env.example` to `android/local.env` (git-ignored) and fill in the VM IP and its host key fingerprints. Without it the app asks for the server address on first launch.
+2. Build it: `bash android/build.sh`.
+   - **Needs:** JDK 17+, curl, and the Android SDK with `build-tools;35.0.0` and `platforms;android-35`. Set `ANDROID_SDK` and `JAVA_HOME`.
+   - **JSch:** the build downloads JSch from Maven Central and checks it against a pinned SHA-256.
+   - **Signing key:** the first build makes one in `android/.keystore/` (git-ignored). Keep it: updates only install over the app when signed with the same key.
+   - **Updates:** raise `VERSION_CODE` for each one, e.g. `VERSION_CODE=4 bash android/build.sh`.
+3. Copy `android/build/awic.apk` to the phone and install it (allow "install unknown apps" for your file manager).
+4. Open AWIC. The first time, it shows **Allow this phone** with the phone's public key: tap **Share key** and add the key as one line to `~/.ssh/authorized_keys` on the VM. Then tap **I added it, connect** and log in. From then on it connects by itself.
+5. Server, ports and the key are under **Advanced** on that screen, and in the dashboard under Settings → Phone connection.
 
 ## Deploy to Oracle Cloud (Always Free, recommended)
 

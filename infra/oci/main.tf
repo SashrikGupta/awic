@@ -67,12 +67,26 @@ resource "oci_core_security_list" "awic" {
   }
 
   ingress_security_rules {
-    description = "SSH from the owner only"
+    description = var.ssh_allow_anywhere ? "SSH from anywhere (key-only login)" : "SSH from the owner only"
     protocol    = "6" # TCP
-    source      = var.ssh_source_cidr
+    source      = var.ssh_allow_anywhere ? "0.0.0.0/0" : var.ssh_source_cidr
     tcp_options {
       min = 22
       max = 22
+    }
+  }
+
+  # mobile networks often block outgoing port 22: sshd also listens on 443 (only with ssh_allow_anywhere)
+  dynamic "ingress_security_rules" {
+    for_each = var.ssh_allow_anywhere ? [443] : []
+    content {
+      description = "SSH on 443 for networks that block 22 (key-only login)"
+      protocol    = "6" # TCP
+      source      = "0.0.0.0/0"
+      tcp_options {
+        min = ingress_security_rules.value
+        max = ingress_security_rules.value
+      }
     }
   }
 

@@ -5,7 +5,9 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { config } from '../config.js'
 import * as settings from '../settings.js'
-import { AgentError } from './llm.js'
+import { AgentError } from './errors.js'
+import { withKeyPool } from './keyPool.js'
+import { hasKey } from '../repos/keys.js'
 import { reserve, release } from '../guard.js'
 
 const IMAGE_TIMEOUT_MS = 90_000
@@ -41,10 +43,9 @@ function httpError(provider, status, body) {
   return err
 }
 
-async function pollinations(prompt) {
+async function pollinations(prompt, key = null) {
   const base = settings.get('POLLINATIONS_BASE_URL').replace(/\/+$/, '')
   const model = settings.get('POLLINATIONS_MODEL')
-  const key = settings.get('POLLINATIONS_API_KEY')
   const url = `${base}/image/${encodeURIComponent(prompt)}?model=${encodeURIComponent(model)}&width=1024&height=1024&nologo=true`
   const res = await fetch(url, {
     headers: key ? { Authorization: `Bearer ${key}` } : {},
@@ -109,19 +110,20 @@ async function cloudflare(prompt, { model, account, token, inputs = [] }) {
 
 const trimSetting = (key) => String(settings.get(key) || '').trim()
 
-/** Text-to-image settings, or image-to-image ones (own model, optional second account). */
-function cloudflareTarget(edit) {
-  if (!edit) {
-    return { model: trimSetting('CLOUDFLARE_IMAGE_MODEL').replace(/^\/+/, ''), account: trimSetting('CLOUDFLARE_ACCOUNT_ID'), token: trimSetting('CLOUDFLARE_API_TOKEN') }
-  }
-  const ownAccount = trimSetting('CLOUDFLARE_EDIT_ACCOUNT_ID')
-  const ownToken = trimSetting('CLOUDFLARE_EDIT_API_TOKEN')
-  const second = ownAccount && ownToken
-  return {
-    model: trimSetting('CLOUDFLARE_EDIT_MODEL').replace(/^\/+/, ''),
-    account: second ? ownAccount : trimSetting('CLOUDFLARE_ACCOUNT_ID'),
-    token: second ? ownToken : trimSetting('CLOUDFLARE_API_TOKEN'),
-  }
+/**
+ * Text-to-image model and key pool, or the image-to-image ones: the "Cloudflare (image editing)"
+ * keys when there are any (separate free accounts), else the normal Cloudflare keys.
+ */
+export function cloudflareTarget(edit) {
+  if (!edit) return { model: trimSetting('CLOUDFLARE_IMAGE_MODEL').replace(/^\/+/, ''), pool: 'cloudflare' }
+  return { model: trimSetting('CLOUDFLARE_EDIT_MODEL').replace(/^\/+/, ''), pool: hasKey('cloudflare_edit') ? 'cloudflare_edit' : 'cloudflare' }
+}
+
+const NOT_SET_UP = 'Image generation is not set up yet.'
+
+async function cloudflarePool(prompt, edit, inputs) {
+  const { model, pool } = cloudflareTarget(edit)
+  return withKeyPool(pool, (key) => cloudflare(prompt, { model, account: key.account_id, token: key.secret, inputs }), { publicText: NOT_SET_UP })
 }
 
 /** True when image-to-image can run: the Cloudflare provider and a FLUX.2 edit model. */
@@ -129,9 +131,7 @@ export function editAvailable() {
   return settings.get('IMAGE_PROVIDER') === 'cloudflare' && /flux-2/i.test(trimSetting('CLOUDFLARE_EDIT_MODEL'))
 }
 
-async function gemini(prompt) {
-  const key = settings.get('GEMINI_API_KEY')
-  if (!key) throw new AgentError('error', 'No Gemini API key set', { publicText: 'Image generation is not set up yet.' })
+async function gemini(prompt, key) {
   const base = (settings.get('GEMINI_BASE_URL') || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '')
   const model = settings.get('GEMINI_IMAGE_MODEL')
   const res = await fetch(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
@@ -174,9 +174,9 @@ export async function generateImage(prompt, { inputs = [] } = {}) {
   let written = 0
   try {
     let out
-    if (provider === 'cloudflare') out = await cloudflare(prompt, { ...cloudflareTarget(inputs.length > 0), inputs })
-    else if (provider === 'pollinations') out = await pollinations(prompt)
-    else out = await gemini(prompt)
+    if (provider === 'cloudflare') out = await cloudflarePool(prompt, inputs.length > 0, inputs)
+    else if (provider === 'pollinations') out = hasKey('pollinations') ? await withKeyPool('pollinations', (k) => pollinations(prompt, k.secret)) : await pollinations(prompt)
+    else out = await withKeyPool('gemini', (k) => gemini(prompt, k.secret), { publicText: NOT_SET_UP })
     if (out.buffer.length > MAX_IMAGE_BYTES) throw new AgentError('error', `image too large (${out.buffer.length} bytes)`, { publicText: "Couldn't make that image." })
 
     const ext = out.mimeType.includes('png') ? 'png' : out.mimeType.includes('webp') ? 'webp' : 'jpg'

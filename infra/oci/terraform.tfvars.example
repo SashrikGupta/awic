@@ -13,3 +13,4 @@ budget_alert_email = "you@example.com"
 # ocpus               = 2
 # memory_gb           = 12
 # ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+ssh_allow_anywhere  = false # true opens SSH to every address (key-only login), e.g. for a phone on mobile data

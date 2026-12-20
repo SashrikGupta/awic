@@ -13,6 +13,7 @@ const { initDb } = await import('../src/db.js')
 const settings = await import('../src/settings.js')
 const { generateImage } = await import('../src/agent/image.js')
 const { toAgentError } = await import('../src/agent/llm.js')
+const keys = await import('../src/repos/keys.js')
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])
 let last = null // { url, auth, type, body }
@@ -34,11 +35,11 @@ before(async () => {
   initDb(':memory:')
   settings.loadSettings()
   settings.set('IMAGE_PROVIDER', 'cloudflare')
-  settings.set('CLOUDFLARE_ACCOUNT_ID', 'acc123')
-  settings.set('CLOUDFLARE_API_TOKEN', 'tok456')
+  keys.addKey('cloudflare', { secret: 'tok456', account_id: 'acc123' })
   settings.set('CLOUDFLARE_BASE_URL', `http://127.0.0.1:${server.address().port}/client/v4`)
 })
 after(() => {
+  server.closeAllConnections?.()
   server.close()
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
@@ -74,8 +75,9 @@ test('cloudflare daily free limit maps to rate_limited; missing token is a setup
   const err = await generateImage('x').catch((e) => e)
   assert.equal(toAgentError(err).status, 'rate_limited')
 
-  settings.set('CLOUDFLARE_API_TOKEN', '')
+  const [k] = keys.listKeys('cloudflare')
+  keys.updateKey(k.id, { enabled: false })
   const err2 = await generateImage('x').catch((e) => e)
   assert.equal(err2.publicText, 'Image generation is not set up yet.')
-  settings.set('CLOUDFLARE_API_TOKEN', 'tok456')
+  keys.updateKey(k.id, { enabled: true })
 })

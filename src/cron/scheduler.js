@@ -8,7 +8,9 @@ import { listSchedules, getSchedule, recordRun } from '../repos/schedules.js'
 import { isEnabled, getChat } from '../repos/chats.js'
 import { logCall, countUsedToday } from '../repos/aiCalls.js'
 import { runAgent } from '../agent/runAgent.js'
-import { sendText } from '../whatsapp/send.js'
+import { sendText, sendVoice } from '../whatsapp/send.js'
+import { tts, voiceBlocker } from '../agent/voice.js'
+import { toAgentError } from '../agent/llm.js'
 
 const logger = log.child({ mod: 'cron' })
 const tasks = new Map() // schedule id -> task
@@ -46,6 +48,26 @@ export function nextRuns(expr, n = 3) {
   }
 }
 
+/** A fixed message as a voice note; when voice can't run, it goes out as text. Returns the status. */
+async function sendFixedVoice(s) {
+  const why = voiceBlocker()
+  if (!why) {
+    try {
+      const v = await tts(s.prompt)
+      await sendVoice(s.chat_id, v)
+      logCall({ chatId: s.chat_id, source: 'cron', kind: 'voice', model: v.model, status: 'ok', outputTokens: v.chars, detail: `said: ${v.text}` })
+      return 'ok'
+    } catch (err) {
+      const e = toAgentError(err)
+      logCall({ chatId: s.chat_id, source: 'cron', kind: 'voice', model: `elevenlabs/${settings.get('ELEVENLABS_MODEL')}`, status: e.status, error: e.message })
+      await sendText(s.chat_id, s.prompt)
+      return `ok (sent as text: ${e.message.slice(0, 120)})`
+    }
+  }
+  await sendText(s.chat_id, s.prompt)
+  return `ok (sent as text: voice ${why === 'off' ? 'is switched off' : why === 'capped' ? 'budget used up' : 'not set up'})`
+}
+
 export async function runSchedule(id) {
   const s = getSchedule(id)
   if (!s) return { status: 'missing' }
@@ -60,15 +82,14 @@ export async function runSchedule(id) {
       status = 'skipped: daily cap reached'
     } else {
       try {
-        await sendText(s.chat_id, s.prompt)
+        status = s.as_voice ? await sendFixedVoice(s) : (await sendText(s.chat_id, s.prompt), 'ok')
         logCall({ chatId: s.chat_id, source: 'cron', kind: 'message', status: 'ok' })
-        status = 'ok'
       } catch (err) {
         status = `error: ${err.message}`
       }
     }
   } else {
-    const r = await runAgent({ source: 'cron', chatId: s.chat_id, prompt: s.prompt })
+    const r = await runAgent({ source: 'cron', chatId: s.chat_id, prompt: s.prompt, forceVoice: !!s.as_voice })
     status = r.status === 'ok' ? 'ok' : `${r.status}${r.error ? ': ' + r.error : ''}`
   }
   recordRun(id, status)

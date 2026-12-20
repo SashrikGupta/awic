@@ -19,13 +19,16 @@ import { StateGraph, Annotation, START, END } from '@langchain/langgraph'
 import { SystemMessage, HumanMessage } from '@langchain/core/messages'
 import * as settings from '../settings.js'
 import { log } from '../log.js'
-import { recentMessages } from '../repos/messages.js'
+import { getSummary } from '../repos/summaries.js'
+import { historyWindow, summaryDue } from './summarize.js'
 import { listRefs, findRefs, tilesOf, findTile } from '../repos/library.js'
 import { listNotes, addNote, deleteNote, hasMemoryIntent, memoryTokens, MEMORY_TOKEN_CAP } from '../repos/memory.js'
-import { readImage, absMedia } from '../media/photos.js'
+import { readImage, readMedia, absMedia, MAX_VOICE_BYTES } from '../media/photos.js'
+import { voiceReady, VOICE_TAGS, supportsTags } from './voice.js'
+import { stickerChoices, stickerGuide, STICKER_TOOL, checkStickerCall, asksForSticker, pickSticker } from './stickers.js'
 import { toJpeg } from '../media/images.js'
-import { buildContext, buildUserText } from './prompt.js'
-import { chatModel, withRetry, messageText, AgentError, AI_TIMEOUT_MS, toAgentError } from './llm.js'
+import { buildUserText } from './prompt.js'
+import { invokeWithFallback, messageText, AgentError, toAgentError } from './llm.js'
 import { generateImage, editAvailable, MAX_INPUT_IMAGES } from './image.js'
 import { countImagesTodayUtc } from '../repos/aiCalls.js'
 import { findImageRequest, looksLikeImageRequest } from '../whatsapp/trigger.js'
@@ -46,17 +49,25 @@ export const AgentState = Annotation.Root({
   quotedText: v(),
   imagePath: v(),
   imageNote: v(),
+  audioPath: v(), // voice note of (or quoted by) the trigger: heard once, never stored in history
+  forceVoice: v(), // hard rule: a voice-note trigger is answered with a voice note
   excludeId: v(),
   systemPrompt: v(), // the chat's own prompt or the global one (set by runAgent)
   // working
   history: v(),
   library: v(), // ref_images rows
   memory: v(), // memory_notes rows
+  summary: v(), // the chat's rolling summary text (when MEMORY_SUMMARY_ON)
+  summaryDue: v(), // true when enough chat has left the context: runAgent queues a summary job
+  stickers: v(), // stickers offered to send_sticker this turn ([] when replies are off / hourly limit reached)
+  stickerAsked: v(), // the user asked for a sticker: one is always sent (the server picks if the model doesn't)
   memoryTool: v(), // true when the user explicitly asked to remember / forget
   toolCalls: v(), // [{ name, args }]
   usage: v(),
+  llm: v(), // { model, provider, fallback }: which chat model answered, and why a backup was used
   // output
-  outputs: v(), // [{ type: 'text', text } | { type: 'image', file, caption }]
+  replyText: v(), // the model's text when it also called reply_with_voice / send_sticker
+  outputs: v(), // [{ type: 'text', text } | { type: 'image', file, caption } | { type: 'voice', text } | { type: 'sticker', id }]
   calls: v(), // rows for ai_calls: [{ kind, model, status, error? }]
   error: v(), // AgentError when something failed (outputs may still hold earlier results)
 })
@@ -74,13 +85,20 @@ function route(state) {
 }
 
 function loadContext(state) {
-  if (!state.chatId) return { history: '', library: [], memory: [], memoryTool: false }
-  const rows = recentMessages(state.chatId, settings.get('HISTORY_MESSAGES'), state.excludeId || null)
+  if (!state.chatId) return { history: '', library: [], memory: [], memoryTool: false, summary: null, summaryDue: false, stickers: [], stickerAsked: false }
+  const { text, startTs } = historyWindow(state.chatId, state.excludeId || null)
+  const summaryOn = settings.get('MEMORY_SUMMARY_ON')
   return {
-    history: buildContext(rows, settings.get('MAX_CONTEXT_CHARS'), settings.get('REPLY_PREFIX')),
+    history: text,
     library: listRefs(state.chatId),
     memory: listNotes(state.chatId),
     memoryTool: state.source !== 'cron' && hasMemoryIntent(state.prompt),
+    summary: summaryOn ? getSummary(state.chatId)?.summary || null : null,
+    summaryDue: summaryDue(state.chatId, startTs),
+    ...(() => {
+      const stickers = stickerChoices(state.chatId, state.source)
+      return { stickers, stickerAsked: stickers.length > 0 && asksForSticker(state.prompt) }
+    })(),
   }
 }
 
@@ -159,6 +177,32 @@ function editTool(hasPhoto, library) {
   }
 }
 
+const voiceMax = () => settings.get('VOICE_MAX_CHARS')
+const tagRule = () =>
+  supportsTags(settings.get('ELEVENLABS_MODEL'))
+    ? `You may add at most 3 emotion tags in square brackets where they truly fit, only from: ${VOICE_TAGS.map((t) => `[${t}]`).join(' ')}.`
+    : 'Do not use any [tags].'
+const spokenStyle = () =>
+  `Write it to be spoken: natural and brief, one or two short sentences, under ${voiceMax()} characters in all (voice credits are limited, ` +
+  'so say only the core of the answer). No emojis, links, lists or markdown. ' +
+  'Write Hindi words in Devanagari and English words in Latin script, so both are pronounced well. ' + tagRule()
+
+export const VOICE_TOOL = () => ({
+  type: 'function',
+  function: {
+    name: 'reply_with_voice',
+    description:
+      'Send your answer as a WhatsApp voice note instead of text. Use it ONLY when someone asks for a voice note or a spoken answer ' +
+      '("voice note bhejo", "bol ke batao", "awaaz mein bolo", "say it") or when a spoken reply clearly fits the moment (a song wish, a dramatic ' +
+      'announcement). Otherwise answer in text: voice credits are limited, so use it rarely. Never use it for long or factual answers with numbers, links or lists.',
+    parameters: {
+      type: 'object',
+      properties: { text: { type: 'string', description: `What to say. ${spokenStyle()}` } },
+      required: ['text'],
+    },
+  },
+})
+
 const MEMORY_TOOL = {
   type: 'function',
   function: {
@@ -200,12 +244,21 @@ export function buildSystem(state, { canImage, canEdit }) {
   if (memory.length) {
     parts.push(`Long-term memory of this chat (facts members asked you to remember; use them when relevant):\n${memory.map((n) => `[${n.id}] ${n.text}`).join('\n')}`)
   }
+  if (state.forceVoice) {
+    const heard = state.audioPath ? 'The user sent a voice note (attached as audio: listen to it). ' : ''
+    parts.push(`${heard}Your answer will be sent as a voice note. ${spokenStyle()}`)
+  }
+  if (state.summary) {
+    parts.push(`What happened earlier in this chat (your own running summary of older messages; may be incomplete):
+${state.summary}`)
+  }
   if (state.memoryTool) {
     parts.push(
       `The user asked you to remember or forget something: call update_memory (add one short fact, or remove a note by its number). ` +
         `Memory holds ${MEMORY_TOKEN_CAP} tokens in total; ${memoryTokens(state.chatId)} are used.`,
     )
   }
+  if (state.stickers?.length) parts.push(stickerGuide(state.stickers, { asked: !!state.stickerAsked }))
   const library = state.library || []
   if (canEdit && library.length) {
     parts.push(
@@ -223,10 +276,12 @@ export function buildSystem(state, { canImage, canEdit }) {
 async function orchestrator(state, config) {
   const text = buildUserText(state)
   const img = state.imagePath ? readImage(state.imagePath) : null
-  const content = img
+  const audio = state.audioPath ? readMedia(state.audioPath, MAX_VOICE_BYTES, 'audio/ogg') : null
+  const content = img || audio
     ? [
         { type: 'text', text },
-        { type: 'image_url', image_url: `data:${img.mimeType};base64,${img.data.toString('base64')}` },
+        ...(img ? [{ type: 'image_url', image_url: `data:${img.mimeType};base64,${img.data.toString('base64')}` }] : []),
+        ...(audio ? [{ type: 'media', mimeType: audio.mimeType, data: audio.data.toString('base64') }] : []),
       ]
     : text
   const canImage = imagesOn()
@@ -235,29 +290,41 @@ async function orchestrator(state, config) {
     ...(canImage ? [IMAGE_TOOL] : []),
     ...(canEdit ? [editTool(!!img, state.library || [])] : []),
     ...(state.memoryTool && state.chatId ? [MEMORY_TOOL] : []),
+    // the voice-note rule already makes the whole answer a voice note
+    ...(!state.forceVoice && state.source !== 'cron' && voiceReady() ? [VOICE_TOOL()] : []),
+    ...(state.stickers?.length ? [STICKER_TOOL] : []),
   ]
   const messages = [new SystemMessage(buildSystem(state, { canImage, canEdit })), new HumanMessage({ content })]
 
   // A clear "make an image" request forces a tool call (the lite model often just says
   // "Sure, I'll make it!" otherwise); everything else leaves the choice to the model.
   const force = canImage && looksLikeImageRequest(state.prompt)
-  const res = await withRetry(({ withThinking }) => {
-    const model = chatModel({ withThinking })
-    const runnable = tools.length ? model.bindTools(tools, force ? { tool_choice: 'any' } : {}) : model
-    return runnable.invoke(messages, { ...config, signal: AbortSignal.timeout(AI_TIMEOUT_MS) })
-  })
+  const { msg: res, model, provider, fallback } = await invokeWithFallback(messages, { tools, force, config })
   const usage = { input: res.usage_metadata?.input_tokens ?? null, output: res.usage_metadata?.output_tokens ?? null }
+  const llm = { model, provider, fallback }
+  if (fallback) logger.info({ chatId: state.chatId, model, why: fallback.slice(0, 120) }, 'answered by a backup model')
 
   const allowed = new Set(tools.map((t) => t.function.name))
   const toolCalls = (res.tool_calls || []).filter((c) => allowed.has(c.name)).map((c) => ({ name: c.name, args: c.args || {} }))
-  if (toolCalls.length) return { toolCalls, usage }
-
   const reply = messageText(res).trim()
+  // asked for a sticker but the model didn't send one (the lite model often just talks): pick the closest
+  if (state.stickerAsked && !toolCalls.some((c) => c.name === 'send_sticker') &&
+      !toolCalls.some((c) => c.name === 'generate_image' || c.name === 'edit_image')) {
+    const s = pickSticker(state.stickers, state.prompt, reply)
+    if (s) {
+      logger.info({ chatId: state.chatId, sticker: s.id }, 'sticker asked for: picked by the server')
+      toolCalls.push({ name: 'send_sticker', args: { sticker_id: s.id, fit_score: 10 } })
+    }
+  }
+  // voice / sticker tools go with the text answer, so the text is kept for the tools node
+  if (toolCalls.length) return { toolCalls, usage, llm, replyText: reply || null }
+
   if (!reply) throw new AgentError('blocked', 'Empty or blocked answer', { publicText: "Can't help with that one." })
   return {
     usage,
-    outputs: [{ type: 'text', text: reply }],
-    calls: [{ kind: 'text', model: settings.get('GEMINI_MODEL'), status: 'ok' }],
+    llm,
+    outputs: [{ type: state.forceVoice ? 'voice' : 'text', text: reply }],
+    calls: [{ kind: 'text', model, status: 'ok', detail: fallback ? `fallback: ${fallback}` : null }],
   }
 }
 
@@ -382,16 +449,42 @@ function memoryCall(state, args) {
   return reply || 'Got it, I will remember that.'
 }
 
+/** The chat model that answered this turn (a backup layer's name when Gemini failed). */
+const chatModelName = (state) => state.llm?.model || settings.get('GEMINI_MODEL')
+
 async function tools(state) {
   const outputs = []
   const calls = []
   let error = null
   let images = 0
   let memoryUsed = false
+  let voiced = false
+  let stickered = false
+  let stickerDropped = null
   const madeNow = { image: 0, edit: 0 }
+  const imageCalls = (state.toolCalls || []).some((c) => c.name === 'generate_image' || c.name === 'edit_image')
 
   for (let call of (state.toolCalls || []).slice(0, MAX_TOOL_CALLS)) {
     let args = call.args || {}
+    if (call.name === 'reply_with_voice') {
+      const text = String(args.text || '').trim()
+      if (!voiced && text && !imageCalls) {
+        outputs.push({ type: 'voice', text })
+        voiced = true
+      }
+      continue
+    }
+    if (call.name === 'send_sticker') {
+      const r = checkStickerCall(args, { chatId: state.chatId, offered: state.stickers || [], alreadySent: stickered, asked: !!state.stickerAsked })
+      if (r.sticker) {
+        outputs.push({ type: 'sticker', id: r.sticker.id, meaning: r.sticker.meaning })
+        stickered = true
+      } else {
+        stickerDropped = r.dropped
+        logger.info({ chatId: state.chatId, args, why: r.dropped }, 'sticker not sent')
+      }
+      continue
+    }
     if (call.name === 'update_memory') {
       if (!state.memoryTool) continue // never offered = never applied
       memoryUsed = true
@@ -442,7 +535,7 @@ async function tools(state) {
       error = new AgentError('image_capped', `Daily ${edit ? 'image-to-image' : 'image'} cap reached (${cap})`, {
         publicText: `Daily ${edit ? 'photo edit' : 'image'} limit reached. Back after 05:30 IST!`,
       })
-      calls.push({ kind: 'text', model: settings.get('GEMINI_MODEL'), status: 'image_capped', error: error.message })
+      calls.push({ kind: 'text', model: chatModelName(state), status: 'image_capped', error: error.message })
       continue
     }
     madeNow[kind]++
@@ -458,12 +551,18 @@ async function tools(state) {
     }
   }
 
+  // the model's own text goes with voice / sticker tools (image calls carry their own captions)
+  if (state.replyText && !voiced && !imageCalls && !memoryUsed) outputs.unshift({ type: state.forceVoice ? 'voice' : 'text', text: state.replyText })
+  if (!outputs.length && !error && stickerDropped && !imageCalls) {
+    error = new AgentError('blocked', `Only a sticker, not sent (${stickerDropped})`, { publicText: '🙂' })
+  }
   if (!outputs.length && !error) error = new AgentError('blocked', 'No usable tool call', { publicText: "Couldn't make that one, try rewording it." })
   // the Gemini call itself, when no image row stands for it
   if (!calls.length) {
+    const detail = state.llm?.fallback ? `fallback: ${state.llm.fallback}` : null
     calls.push(outputs.length
-      ? { kind: memoryUsed ? 'memory' : 'text', model: settings.get('GEMINI_MODEL'), status: 'ok' }
-      : { kind: 'text', model: settings.get('GEMINI_MODEL'), status: error.status, error: error.message })
+      ? { kind: memoryUsed ? 'memory' : 'text', model: chatModelName(state), status: 'ok', detail }
+      : { kind: 'text', model: chatModelName(state), status: error.status, error: error.message, detail })
   }
   return { outputs, calls, error }
 }

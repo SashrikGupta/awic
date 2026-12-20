@@ -21,8 +21,9 @@ The repository holds the code, the scripts, the Terraform files and the docs. It
 | **`infra/oci/terraform.tfvars`** | old laptop, git-ignored | `terraform` | Copy it, then fix the two file paths inside it for the new machine (`private_key_path`, `ssh_public_key_path`). |
 | **OCI API key** (`~/.oci/oci_api_key.pem`) | old laptop | `terraform` only | **Better:** add a new one in the Console (Profile → My profile → API keys → Add API key), save it as `~/.oci/oci_api_key.pem` (`chmod 600`), and put its new `fingerprint` in `terraform.tfvars`. Otherwise copy the old file. |
 | **Local database** (`data/`) | old laptop, git-ignored | local testing with real settings | No need to copy it: pull a fresh copy from the VM (§5). |
+| **Android signing key** (`android/.keystore/`) | the machine that built the APK, git-ignored | building app updates that install over the old app | Copy the folder privately. Without it, uninstall the app on the phone and build a fresh one. |
 
-**API keys do not need to be sent anywhere.** Gemini, Cloudflare (both accounts), NVIDIA, LangSmith and the image keys all live inside the SQLite database on the VM. You edit them on the dashboard (Settings). There is no `.env` with secrets: the VM's `~/awic/.env` only holds `HOST_DISK_GUARD=true`, and `deploy-oci.sh` writes that itself. If a key ever has to be replaced, it comes from:
+**API keys do not need to be sent anywhere.** Gemini (several), Groq, OpenRouter, ElevenLabs, Cloudflare (both accounts), Pollinations, NVIDIA and LangSmith all live inside the SQLite database on the VM. You manage them on the web page: Settings → API keys, or the category page they belong to. There is no `.env` with secrets: the VM's `~/awic/.env` only holds `HOST_DISK_GUARD=true`, and `deploy-oci.sh` writes that itself. If a key ever has to be replaced, it comes from:
 - Gemini: https://aistudio.google.com (API keys; use a project with no billing linked)
 - Cloudflare Workers AI: dash.cloudflare.com → your account ID (on the right of the overview page) + My Profile → API Tokens → a token with *Workers AI: Read/Edit*
 - NVIDIA: https://build.nvidia.com → API key
@@ -59,7 +60,7 @@ Requirements:
 ```bash
 npm install
 npm start          # or: npm run dev   (restarts on every file change)
-npm test           # 51 tests, no network or API keys needed
+npm test           # 84 tests, no network or API keys needed
 ```
 
 Open http://localhost:3000 and log in with **19092004**.
@@ -80,7 +81,7 @@ Don't run `npm start` and the container at the same time: they share `./data`.
 
 The VM is logged in to the real WhatsApp number. Don't link that same number to a local copy as well: both copies would answer every message, and schedules would fire twice. For local work, pick one of these:
 
-- **Playground only.** The dashboard's Playground runs the agent without WhatsApp. Use a fresh `data/` or a pulled one (§5), then paste the Gemini/Cloudflare keys in Settings if the db is fresh.
+- **Try it only.** The web page's Try it tab runs the agent without WhatsApp. Use a fresh `data/` or a pulled one (§5), then paste the Gemini/Cloudflare keys in Settings if the db is fresh.
 - **A second, test number.** Scan the local QR with a different phone or number.
 - **Move the real login.** Stop the VM bot first (`ssh ubuntu@$AWIC_VM_IP 'cd ~/awic && sudo docker compose stop bot'`), and later ship it back with `scripts/deploy-oci.sh --with-data`. This is rarely worth it.
 
@@ -135,6 +136,14 @@ ssh -N -L 3001:localhost:3000 ubuntu@$AWIC_VM_IP          # same, if a local bot
 
 The dashboard is not exposed to the internet. The tunnel is the only way in.
 
+**From the phone** (the AWIC Android app, README → Phone app): the app makes the same tunnel itself.
+
+1. Put the VM IP and its host key fingerprints in `android/local.env` (from `local.env.example`), then build. Get the fingerprints with `ssh ubuntu@$AWIC_VM_IP 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done'`; the app uses the ECDSA and RSA ones.
+2. Install the APK. On first launch it shows the phone's public key (`ecdsa-sha2-nistp256 … awic-app-<phone model>`). Share it to the laptop and add it to the VM: `ssh ubuntu@$AWIC_VM_IP 'cat >> ~/.ssh/authorized_keys'`, paste, Ctrl-D. Then tap **I added it, connect**.
+3. The app uses **port 443**, because mobile networks often block outgoing port 22. sshd listens on both (`/etc/ssh/sshd_config.d/10-awic-ports.conf`, the iptables INPUT rule and the security list, all from `cloud-init.sh` / `main.tf`).
+4. To test the tunnel code from a laptop, run the same `Tunnel.java` class against the VM with JSch on the classpath. That is how it was checked: it connects in under a second on 22 and 443, refuses a wrong fingerprint, and `/healthz` answers through it.
+5. Since 20 Dec 2026 SSH is open to every address (`ssh_allow_anywhere = true` in `terraform.tfvars`), so the phone works on mobile data too. Password login is off on the VM, so only your keys get in. To go back to one IP: set it to `false`, then `terraform plan` / `apply` (§3.2 then applies again).
+
 ### 3.4 Scripts without Terraform state
 
 Every `scripts/*-oci.sh` uses `AWIC_VM_IP` when it is set (see the top of this file), and otherwise reads the VM address from the Terraform state.
@@ -162,7 +171,7 @@ It only reads. Other useful commands, run on the VM (`ssh ubuntu@$AWIC_VM_IP`, t
 | Back up right now | `sudo systemctl start awic-backup` |
 | Backup / guard logs | `journalctl -u awic-backup -u awic-disk-guard --since today` |
 
-The **dashboard** (through the tunnel) shows the AI-call log, with each call's inputs and final prompt under "what was sent", plus daily usage, chats, the library and memory.
+The **dashboard** (through the tunnel) shows, under Health, the AI-call log with each call's inputs and final prompt under "details" plus daily usage; chats, memory, stickers and the library are under Chats and Learned.
 
 **Kill switch:** the owner sends `@server_room spin down` / `spin up` / `status` in WhatsApp. While it is down, messages are still stored but nothing calls the AI. The status script shows its state.
 

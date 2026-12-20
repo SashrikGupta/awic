@@ -16,7 +16,10 @@ before(async () => {
   await new Promise((r) => server.once('listening', r))
   base = `http://127.0.0.1:${server.address().port}`
 })
-after(() => server.close())
+after(() => {
+  server.closeAllConnections?.()
+  server.close()
+})
 
 const post = (path, body, headers = {}) =>
   fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
@@ -45,7 +48,7 @@ test('login works, cookie grants access, non-JSON writes are refused', async () 
   const pg = await post('/api/trigger', { prompt: 'hi' }, { cookie })
   const body = await pg.json()
   assert.equal(body.status, 'error') // no Gemini key in tests
-  assert.match(body.error, /GEMINI_API_KEY/)
+  assert.match(body.error, /No Gemini key set/)
 })
 
 test('sixth wrong password in an hour gets 429', async () => {
