@@ -45,7 +45,7 @@ echo "→ Waiting for first-boot setup on $IP (Docker install, timers)"
 
 echo "→ Uploading code"
 tar --exclude=./data --exclude=./.env --exclude=./node_modules --exclude=./.git \
-    --exclude=./infra --exclude=./test --exclude=./.claude -czf - . \
+    --exclude=./infra --exclude=./test --exclude=./.claude --exclude=./android -czf - . \
   | "${SSH[@]}" 'mkdir -p ~/awic && tar -xzf - -C ~/awic'
 
 if [ "$WITH_DATA" = 1 ]; then

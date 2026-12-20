@@ -30,6 +30,18 @@ if [ -f /etc/iptables/rules.v4 ]; then
   iptables -D FORWARD -j REJECT --reject-with icmp-host-prohibited 2>/dev/null || true
 fi
 
+# ---- sshd also on 443: mobile networks often block outgoing port 22 (the phone app's ConnectBot
+#      tunnel). The OCI security list opens 443 only when ssh_allow_anywhere = true. Login stays key-only.
+printf '# AWIC: phone networks often block 22, so sshd also listens on 443\nPort 22\nPort 443\n' > /etc/ssh/sshd_config.d/10-awic-ports.conf
+R22='-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT'
+R443='-A INPUT -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT'
+if [ -f /etc/iptables/rules.v4 ] && ! grep -qxF -- "$R443" /etc/iptables/rules.v4; then
+  sed -i "\#^$R22\$#a $R443" /etc/iptables/rules.v4
+  iptables -C INPUT -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT 2>/dev/null ||
+    iptables -I INPUT "$(iptables -S INPUT | grep -n -- '-j REJECT' | head -1 | cut -d: -f1 | awk '{print $1-1}')" -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT
+fi
+sshd -t && { systemctl daemon-reload; systemctl restart ssh.socket 2>/dev/null || systemctl restart ssh; }
+
 # ---- Docker Engine + Compose plugin (Docker's apt repo, arm64) ----
 if ! command -v docker >/dev/null; then
   apt-get update
@@ -76,7 +88,7 @@ if [ "$USED" -gt 50 ]; then
 fi
 EOF
 
-# ---- nightly backup of data/ (db snapshot + WhatsApp login + reference library) to Object Storage ----
+# ---- nightly backup of data/ (db snapshot + WhatsApp login + reference library + stickers) to Object Storage ----
 # /etc/awic/backup.env (root-only, written by scripts/deploy-oci.sh) holds BACKUP_URL.
 cat > /usr/local/bin/awic-backup <<'EOF'
 #!/bin/bash
@@ -101,8 +113,8 @@ trap 'rm -f "$TMP"; rm -rf "$APP/data/.backup"' EXIT
 # WhatsApp rewrites auth/ constantly, which makes tar fail ("file changed as we read it"):
 # archive a copy taken a moment earlier instead (same layout in the archive: auth/ at the top).
 cp -a "$APP/data/auth" "$APP/data/.backup/auth"
-# the per-chat reference library (a few small JPEGs) goes in too, when there is one
-LIB=(); [ -d "$APP/data/library" ] && LIB=(library)
+# the per-chat reference library and the learned stickers (small files) go in too, when there are any
+LIB=(); [ -d "$APP/data/library" ] && LIB=(library); [ -d "$APP/data/stickers" ] && LIB+=(stickers)
 tar -czf "$TMP" -C "$APP/data" .backup/awic.db "${LIB[@]}" -C "$APP/data/.backup" auth
 SIZE_MB=$(( $(stat -c %s "$TMP") / 1048576 ))
 if [ "$SIZE_MB" -gt "$MAX_MB" ]; then

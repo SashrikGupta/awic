@@ -1,5 +1,5 @@
-// Incoming photos from enabled chats: streamed straight to disk on arrival
-// (WhatsApp media links expire). Failures never block the pipeline.
+// Incoming photos, voice notes and stickers from enabled chats: streamed straight to disk on
+// arrival (WhatsApp media links expire). Failures never block the pipeline.
 import fs from 'node:fs'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -45,33 +45,33 @@ export function byteLimit(max) {
   return new Transform({
     transform(chunk, _enc, cb) {
       seen += chunk.length
-      if (seen > max) cb(Object.assign(new Error(`photo larger than ${Math.round(max / 1024 / 1024)} MB, not stored`), { code: 'TOO_LARGE' }))
+      if (seen > max) cb(Object.assign(new Error(`file larger than ${Math.round((max / 1024 / 1024) * 10) / 10} MB, not stored`), { code: 'TOO_LARGE' }))
       else cb(null, chunk)
     },
   })
 }
 
 /**
- * Downloads the photo of message `m`; returns the path relative to DATA_DIR, or null.
- * The sender's declared size is not trusted: the stream is cut off at MAX_PHOTO_MB of real bytes.
+ * Streams the media of message `m` to data/<rel>. Returns `rel`, or null on any failure.
+ * The sender's declared size is not trusted: the stream is cut off at `maxBytes` of real bytes,
+ * and that much room is reserved in the data/ budget until the real size is known.
+ * With `msgRow`, the message row's media_path is set (so retention deletes the file with it).
  */
-export async function downloadPhoto(m, info, sock) {
-  const maxBytes = settings.get('MAX_PHOTO_MB') * 1024 * 1024
-  if (info.fileLength && info.fileLength > maxBytes) {
-    logger.info({ chatId: info.chatId, size: info.fileLength }, 'photo too large, not stored')
+export async function downloadMedia(m, { chatId, id, fileLength = 0, what = 'media' }, sock, { rel, maxBytes, msgRow = true }) {
+  if (fileLength && fileLength > maxBytes) {
+    logger.info({ chatId, size: fileLength, what }, `${what} too large, not stored`)
     return null
   }
   if (!(await slot())) {
-    logger.warn({ chatId: info.chatId }, 'too many photo downloads at once, photo not stored')
+    logger.warn({ chatId, what }, `too many downloads at once, ${what} not stored`)
     return null
   }
   const reserved = maxBytes // worst case until the real size is known
   if (!(await reserve(reserved))) {
     done()
-    logger.warn({ chatId: info.chatId }, 'data/ budget full, photo not stored')
+    logger.warn({ chatId, what }, `data/ budget full, ${what} not stored`)
     return null
   }
-  const rel = path.posix.join('media', chatSlug(info.chatId), `${info.id.replace(/[^A-Za-z0-9_-]/g, '_')}.jpg`)
   const abs = absMedia(rel)
   let written = 0
   try {
@@ -79,16 +79,45 @@ export async function downloadPhoto(m, info, sock) {
     const stream = await downloadMediaMessage(m, 'stream', {}, { logger: log.child({ mod: 'baileys-media' }, { level: 'warn' }), reuploadRequest: sock.updateMediaMessage })
     await pipeline(stream, byteLimit(maxBytes), fs.createWriteStream(abs), { signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) })
     written = fs.statSync(abs).size
-    setMediaPath(info.chatId, info.id, rel)
+    if (msgRow) setMediaPath(chatId, id, rel)
     return rel
   } catch (err) {
-    logger.warn({ chatId: info.chatId, err: err.message }, 'photo download failed')
+    logger.warn({ chatId, what, err: err.message }, `${what} download failed`)
     fs.rmSync(abs, { force: true })
     return null
   } finally {
     release(reserved - written) // keep the data/ estimate equal to what is really on disk
     done()
   }
+}
+
+const safeId = (id) => String(id).replace(/[^A-Za-z0-9_-]/g, '_')
+
+/** The photo of message `m`; returns the path relative to DATA_DIR, or null. */
+export function downloadPhoto(m, info, sock) {
+  return downloadMedia(m, { ...info, what: 'photo' }, sock, {
+    rel: path.posix.join('media', chatSlug(info.chatId), `${safeId(info.id)}.jpg`),
+    maxBytes: settings.get('MAX_PHOTO_MB') * 1024 * 1024,
+  })
+}
+
+export const MAX_VOICE_BYTES = 1024 * 1024 // ~8 minutes of WhatsApp voice note
+
+/** A voice note (the trigger's own, or a quoted one: pass a WAMessage built from the quote). */
+export function downloadVoice(m, info, sock, { msgRow = true } = {}) {
+  return downloadMedia(m, { ...info, what: 'voice note' }, sock, {
+    rel: path.posix.join('media', chatSlug(info.chatId), `${safeId(info.id)}.ogg`),
+    maxBytes: MAX_VOICE_BYTES,
+    msgRow,
+  })
+}
+
+/** Read any stored media file (voice notes for the AI). Returns { data, mimeType } or null. */
+export function readMedia(rel, maxBytes, mimeType) {
+  const abs = absMedia(rel)
+  const size = fs.statSync(abs, { throwIfNoEntry: false })?.size
+  if (!size || size > maxBytes) return null
+  return { data: fs.readFileSync(abs), mimeType }
 }
 
 /** Read an image for Gemini. MIME type from magic bytes. */

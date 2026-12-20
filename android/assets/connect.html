@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, 'Segoe UI', Roboto, system-ui, sans-serif; --muted: #9aa0ae; --line: rgba(255,255,255,.08); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: #07080c; color: #f4f5f8; min-height: 100vh; padding: 24px 20px 40px; overflow-x: hidden; }
+  .glow { position: fixed; inset: -30vmax auto auto -20vmax; width: 70vmax; height: 70vmax; border-radius: 50%; background: #6d5dfc; filter: blur(90px); opacity: .22; z-index: -1; transition: background .6s; }
+  .glow.bad { background: #f97316; } .glow.good { background: #10b981; }
+  .wrap { max-width: 460px; margin: 0 auto; }
+  .orb { width: 88px; height: 88px; border-radius: 50%; margin: 36px auto 20px; display: grid; place-items: center; font-size: 38px; position: relative;
+    background: radial-gradient(circle at 30% 30%, #c4b5fd, #8b7bff 55%, #3b2a9e); box-shadow: 0 0 46px -6px #8b7bff; transition: background .4s, box-shadow .4s; }
+  .orb.spin::after { content: ''; position: absolute; inset: -9px; border-radius: 50%; border: 3px solid transparent; border-top-color: #a5b4fc; border-right-color: #3dd6f5; animation: spin 1s linear infinite; }
+  .orb.bad { background: radial-gradient(circle at 30% 30%, #fed7aa, #fb923c 55%, #9a3412); box-shadow: 0 0 46px -6px #fb923c; }
+  .orb.good { background: radial-gradient(circle at 30% 30%, #a7f3d0, #10b981 55%, #065f46); box-shadow: 0 0 46px -6px #10b981; }
+  .orb.amber { background: radial-gradient(circle at 30% 30%, #fde68a, #fbbf24 55%, #92400e); box-shadow: 0 0 46px -6px #fbbf24; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  h1 { text-align: center; font-size: 27px; margin: 0 0 8px; letter-spacing: -.5px; }
+  .sub { text-align: center; color: var(--muted); margin: 0 auto 26px; line-height: 1.45; max-width: 360px; font-size: 15px; word-break: break-word; }
+  .card { background: rgba(255,255,255,.055); border: 1px solid var(--line); border-radius: 20px; padding: 16px; margin-bottom: 14px; }
+  .step { display: flex; gap: 14px; }
+  .step + .step { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .n { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; background: linear-gradient(135deg,#8b7bff,#3dd6f5); }
+  .step .body { flex: 1; min-width: 0; }
+  .step b { display: block; font-size: 16px; margin: 3px 0 4px; }
+  .step p { margin: 0; color: #c9ccd6; font-size: 14px; line-height: 1.45; }
+  code { background: rgba(255,255,255,.1); padding: 1px 6px; border-radius: 6px; font-size: 13px; color: #fff; }
+  .key { font: 12px/1.45 ui-monospace, 'Cascadia Mono', Menlo, monospace; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+    color: #d6d9e2; word-break: break-all; margin: 10px 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .btns { display: flex; gap: 10px; margin-top: 4px; }
+  button { border: 0; border-radius: 16px; font-weight: 700; font-size: 17px; min-height: 54px; width: 100%; color: #fff; cursor: pointer; font-family: inherit;
+    background: linear-gradient(135deg,#8b7bff,#5b8cff 45%,#3dd6f5); box-shadow: 0 8px 24px -8px rgba(110,100,255,.7); transition: transform .1s; }
+  button:active { transform: scale(.97); }
+  button.soft { background: rgba(255,255,255,.1); box-shadow: none; font-size: 15px; min-height: 46px; }
+  button.danger { background: rgba(239,68,68,.15); color: #fca5a5; box-shadow: none; font-size: 15px; min-height: 46px; }
+  button.link { background: none; box-shadow: none; color: var(--muted); font-weight: 600; font-size: 15px; min-height: 44px; margin-top: 10px; }
+  .title { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: #6b7180; margin: 22px 6px 8px; font-weight: 600; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 0 2px 6px; }
+  .field + .field { margin-top: 12px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .two .field + .field { margin-top: 0; }
+  input { width: 100%; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); border-radius: 14px; padding: 13px 14px; color: #fff; font-size: 16px; font-family: inherit; }
+  input:focus { outline: none; border-color: #8b7bff; }
+  .meta { font-size: 12px; color: #6b7180; overflow-wrap: anywhere; line-height: 1.5; margin-top: 10px; }
+  .err { color: #fca5a5; font-size: 14px; margin: 10px 2px 0; min-height: 1px; }
+  .hide { display: none !important; }
+  .fade { animation: fade .35s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } }
+  #toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); opacity: 0; background: rgba(30,32,40,.95); border: 1px solid var(--line);
+    padding: 11px 18px; border-radius: 999px; font-size: 14px; transition: .25s; pointer-events: none; }
+  #toast.on { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+<div class="glow" id="glow"></div>
+<div class="wrap">
+  <div class="orb spin" id="orb">🔐</div>
+  <h1 id="h">Connecting…</h1>
+  <p class="sub" id="sub">Opening a secure tunnel to your server.</p>
+
+  <!-- one-time: send this phone's key -->
+  <div id="keyCard" class="card hide">
+    <div class="step"><span class="n">1</span><div class="body">
+      <b>Send this phone's key</b>
+      <p>It's a public key, so it's safe to send. The secret half never leaves this phone.</p>
+      <div class="key" id="key1"></div>
+      <div class="btns"><button id="share1">Share key</button><button class="soft" id="copy1" style="width:40%">Copy</button></div>
+    </div></div>
+    <div class="step"><span class="n">2</span><div class="body">
+      <b>Add it to the server</b>
+      <p>It goes on its own line in <code>~/.ssh/authorized_keys</code> on the VM. You only do this once.</p>
+    </div></div>
+    <div class="step"><span class="n">3</span><div class="body">
+      <b>Then connect</b>
+      <p>The app will open your dashboard and reconnect by itself from then on.</p>
+    </div></div>
+  </div>
+
+  <button id="main">Retry</button>
+
+  <!-- advanced -->
+  <button class="link" id="advBtn">Advanced</button>
+  <div id="adv" class="hide">
+    <div class="title">Server</div>
+    <div class="card">
+      <div class="field"><label for="host">Server address</label><input id="host" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="203.0.113.7" /></div>
+      <div class="two">
+        <div class="field"><label for="port">SSH port</label><input id="port" inputmode="numeric" maxlength="5" /></div>
+        <div class="field"><label for="user">Username</label><input id="user" autocapitalize="off" autocorrect="off" spellcheck="false" /></div>
+      </div>
+      <div class="field" style="margin-top:12px"><label for="rport">Dashboard port on the server</label><input id="rport" inputmode="numeric" maxlength="5" /></div>
+      <p class="err" id="cfgErr"></p>
+      <button class="soft" id="save" style="margin-top:6px">Save and connect</button>
+      <div class="meta">Port 443 works on most mobile networks, which often block 22.</div>
+    </div>
+
+    <div class="title">This phone's key</div>
+    <div class="card">
+      <div class="key" id="key2"></div>
+      <div class="btns"><button class="soft" id="share2">Share</button><button class="soft" id="copy2">Copy</button></div>
+    </div>
+
+    <div class="title">Trusted server</div>
+    <div class="card">
+      <div class="meta" id="fp" style="margin:0 0 12px"></div>
+      <button class="danger" id="reset">Forget trusted server</button>
+      <div class="meta">Only after you rebuilt the VM. The app then trusts whichever server answers next.</div>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+  const N = window.AWICNative
+  const $ = (id) => document.getElementById(id)
+  let S = {}
+  const tap = () => N?.haptic(12)
+  const toast = (t) => { const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove('on'), 1800) }
+
+  const VIEWS = {
+    connecting: () => ({ orb: 'spin', icon: '🔐', h: 'Connecting…', sub: S.host ? `Opening a secure tunnel to ${S.host}.` : 'Opening a secure tunnel to your server.', main: null }),
+    ok: () => ({ orb: 'good', glow: 'good', icon: '✓', h: 'Connected', sub: `Secure tunnel to ${S.host} is up.`, main: 'Open dashboard' }),
+    needkey: () => ({ orb: 'amber', icon: '🔑', h: 'Allow this phone', sub: 'One-time setup: your server needs to know this phone first.', main: 'I added it, connect', key: true }),
+    error: () => ({ orb: 'bad', glow: 'bad', icon: '📡', h: "Can't reach your server", sub: S.message || 'Check your connection and try again.', main: 'Retry' }),
+    hostkey: () => ({ orb: 'bad', glow: 'bad', icon: '⚠️', h: 'Server changed', sub: S.message, main: 'Retry', adv: true }),
+    setup: () => ({ orb: 'amber', icon: '🛰️', h: 'Where is your server?', sub: "Enter your VM's address to get started.", main: null, adv: true }),
+  }
+
+  function render(st) {
+    S = st
+    const v = (VIEWS[S.state] || VIEWS.error)()
+    $('orb').className = 'orb ' + (v.orb || '')
+    $('orb').textContent = v.icon
+    $('glow').className = 'glow ' + (v.glow || '')
+    $('h').textContent = v.h
+    $('sub').textContent = v.sub || ''
+    $('keyCard').classList.toggle('hide', !v.key)
+    $('main').classList.toggle('hide', !v.main)
+    if (v.main) $('main').textContent = v.main
+    $('key1').textContent = $('key2').textContent = S.publicKey || '…'
+    $('fp').textContent = S.fingerprint ? 'Last seen: ' + S.fingerprint : 'Not connected yet.'
+    if (v.adv) openAdv(true)
+    for (const id of ['h', 'sub']) { $(id).classList.remove('fade'); void $(id).offsetWidth; $(id).classList.add('fade') }
+  }
+  window.awicState = (json) => render(JSON.parse(json))
+
+  function fillForm() {
+    $('host').value = S.host || ''
+    $('port').value = S.port || 443
+    $('user').value = S.user || 'ubuntu'
+    $('rport').value = S.remotePort || 3000
+  }
+  function openAdv(on) {
+    const adv = $('adv')
+    if (on === undefined) on = adv.classList.contains('hide')
+    if (on && adv.classList.contains('hide')) fillForm()
+    adv.classList.toggle('hide', !on)
+    $('advBtn').textContent = on ? 'Hide advanced' : 'Advanced'
+  }
+
+  $('main').onclick = () => { tap(); N?.connect() }
+  $('advBtn').onclick = () => { tap(); openAdv() }
+  const share = () => { tap(); N?.shareKey() }
+  const copy = () => { tap(); N?.copyKey(); toast('Key copied') }
+  $('share1').onclick = $('share2').onclick = share
+  $('copy1').onclick = $('copy2').onclick = copy
+  $('save').onclick = () => {
+    tap()
+    const err = N ? N.saveConfig($('host').value, +$('port').value || 0, $('user').value, +$('rport').value || 0) : ''
+    $('cfgErr').textContent = err
+    if (!err) openAdv(false)
+  }
+  $('reset').onclick = () => {
+    if (!confirm('Forget the trusted server? Only do this if you rebuilt the VM.')) return
+    tap(); N?.resetTrust()
+  }
+
+  render(N ? JSON.parse(N.getState()) : { state: 'needkey', host: '203.0.113.7', port: 443, user: 'ubuntu', remotePort: 3000, publicKey: 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBExample awic-app-phone' })
+</script>
+</body>
+</html>

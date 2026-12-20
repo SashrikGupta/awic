@@ -22,6 +22,10 @@ export function setMediaPath(chatId, msgId, mediaPath) {
   getDb().prepare('UPDATE messages SET media_path = ? WHERE chat_id = ? AND msg_id = ?').run(mediaPath, chatId, msgId)
 }
 
+export function setMessageText(chatId, msgId, text) {
+  getDb().prepare('UPDATE messages SET text = ? WHERE chat_id = ? AND msg_id = ?').run(text, chatId, msgId)
+}
+
 export function getMessage(chatId, msgId) {
   return getDb().prepare('SELECT * FROM messages WHERE chat_id = ? AND msg_id = ?').get(chatId, msgId)
 }

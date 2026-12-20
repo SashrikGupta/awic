@@ -11,7 +11,7 @@ import { pipeline } from 'node:stream/promises'
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'awic-limits-'))
 process.env.DATA_DIR = dataDir
 
-const { initDb, getDb, compactDb } = await import('../src/db.js')
+const { initDb, getDb, compactDb, closeDb } = await import('../src/db.js')
 const settings = await import('../src/settings.js')
 const { loadChats, upsertChat, updateChat, getChat, pruneIdleChats } = await import('../src/repos/chats.js')
 const { logCall, countUsedToday, countImagesTodayUtc } = await import('../src/repos/aiCalls.js')
@@ -25,7 +25,10 @@ before(() => {
   settings.loadSettings()
   loadChats()
 })
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+after(() => {
+  closeDb() // Windows can't delete an open SQLite file (EBUSY)
+  fs.rmSync(dataDir, { recursive: true, force: true })
+})
 
 test('caps count failed attempts; only capped rows are free', () => {
   for (const status of ['ok', 'error', 'rate_limited', 'blocked', 'image_capped', 'capped']) logCall({ chatId: 'c1', source: 'whatsapp', status })

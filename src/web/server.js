@@ -15,10 +15,21 @@ import { listRefs, refCounts, getRef, createRef, updateRef, deleteRef, refreshTi
 import { listNotes, noteCounts, addNote, deleteNote, memoryTokens, MEMORY_TOKEN_CAP } from '../repos/memory.js'
 import { absMedia } from '../media/photos.js'
 import { purgeChat, countByChat, recentMessages } from '../repos/messages.js'
-import { todayByStatus, countOkToday, usage as usageStats, recentCalls } from '../repos/aiCalls.js'
+import { todayByStatus, todayByKind, countOkToday, countUsedToday, voiceCharsToday, usage as usageStats, recentCalls } from '../repos/aiCalls.js'
 import { listSchedules, getSchedule, createSchedule, updateSchedule, deleteSchedule } from '../repos/schedules.js'
 import { validateCron, refreshSchedule, runSchedule, nextRuns, minIntervalMin } from '../cron/scheduler.js'
 import { runAgent } from '../agent/runAgent.js'
+import { aiReady } from '../agent/llm.js'
+import { keysForUi, addKey, updateKey, deleteKey, moveKey, publicKey, getKey, isProvider, hasKey, PROVIDERS } from '../repos/keys.js'
+import { testKey } from '../agent/keyTest.js'
+import { getSummary, editSummary, clearSummary, listSummaries, MAX_SUMMARY_CHARS } from '../repos/summaries.js'
+import { summarizeChat } from '../agent/summarize.js'
+import { tts, listVoices, voiceBlocker } from '../agent/voice.js'
+import { listChatStickers, listStarter, deleteSticker, getSticker, stickerCounts, contextsOf } from '../repos/stickers.js'
+import { makeStarterPack, STARTER_PACK } from '../agent/stickers.js'
+import { gate } from '../agent/gating.js'
+import { logCall } from '../repos/aiCalls.js'
+import { toAgentError } from '../agent/llm.js'
 import { tracingEnabled } from '../agent/tracing.js'
 import { removeFile } from '../media/photos.js'
 import { usage as guardUsage, listEvents, checkDisk, measureData } from '../guard.js'
@@ -59,9 +70,15 @@ export function createApp() {
       qr: wa.qrDataUrl,
       me: wa.me,
       lastError: wa.lastError,
-      today: { ok: countOkToday(), byStatus: todayByStatus(), globalCap: settings.get('GLOBAL_DAILY_CAP') },
+      today: {
+        ok: countOkToday(), used: countUsedToday(), byStatus: todayByStatus(), byKind: todayByKind(), globalCap: settings.get('GLOBAL_DAILY_CAP'),
+        voiceChars: voiceCharsToday(), voiceCap: settings.get('VOICE_DAILY_CHAR_CAP'),
+      },
+      features: Object.fromEntries(settings.SCHEMA.filter((s) => s.group === 'Features').map((s) => [s.key, settings.get(s.key)])),
+      keys: Object.fromEntries(Object.keys(PROVIDERS).map((p) => [p, hasKey(p)])),
+      voice: { id: settings.get('ELEVENLABS_VOICE_ID'), model: settings.get('ELEVENLABS_MODEL'), blocker: voiceBlocker() },
       model: settings.get('GEMINI_MODEL'),
-      aiReady: !!settings.get('GEMINI_API_KEY'),
+      aiReady: aiReady(),
       tracing: tracingEnabled(),
       imageProvider: settings.get('IMAGE_PROVIDER'),
       agent: { down: isAgentDown(), since: agentDownSince() },
@@ -98,8 +115,13 @@ export function createApp() {
     const counts = countByChat()
     const refs = refCounts()
     const notes = noteCounts()
+    const stk = stickerCounts()
+    const summaries = new Set(listSummaries().map((x) => x.chat_id))
     const selfIds = new Set(wa.selfIds)
-    res.json(listChats().map((c) => ({ ...c, messages: counts[c.chat_id] || 0, refs: refs[c.chat_id] || 0, notes: notes[c.chat_id] || 0, is_self: selfIds.has(c.chat_id) })))
+    res.json(listChats().map((c) => ({
+      ...c, messages: counts[c.chat_id] || 0, refs: refs[c.chat_id] || 0, notes: notes[c.chat_id] || 0, stickers: stk[c.chat_id] || 0,
+      has_summary: summaries.has(c.chat_id), is_self: selfIds.has(c.chat_id),
+    })))
   })
   api.post('/chats/sync', async (_req, res) => {
     if (wa.status !== 'connected') return bad(res, 'WhatsApp is not connected')
@@ -116,6 +138,11 @@ export function createApp() {
     if (!getChat(id)) return bad(res, 'Unknown chat', 404)
     const { deleted, paths } = purgeChat(id)
     for (const p of paths) removeFile(p)
+    // the chat's learned stickers go too (the starter pack stays)
+    for (const s of listChatStickers(id)) {
+      deleteSticker(s.id)
+      removeFile(s.path)
+    }
     measureData()
     res.json({ deleted, files: paths.length })
   })
@@ -213,6 +240,63 @@ export function createApp() {
     res.json(memoryOut(row.chat_id))
   })
 
+  // ---------- rolling chat summary (self-learning memory) ----------
+  const summaryOut = (id) => {
+    const s = getSummary(id)
+    return { on: settings.get('MEMORY_SUMMARY_ON'), summary: s?.summary || '', covered_until_ts: s?.covered_until_ts || 0, updated_at: s?.updated_at || null, max: MAX_SUMMARY_CHARS }
+  }
+  api.get('/chats/:id/summary', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    res.json(summaryOut(id))
+  })
+  api.get('/chats/:id/summary.md', (req, res) => {
+    const id = idParam(req)
+    const chat = getChat(id)
+    if (!chat) return bad(res, 'Unknown chat', 404)
+    const s = getSummary(id)
+    const name = String(chat.name || 'chat').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'chat'
+    res.setHeader('content-type', 'text/markdown; charset=utf-8')
+    res.setHeader('content-disposition', `attachment; filename="${name}-summary.md"`)
+    res.send(`# ${chat.name || id}: what AWIC remembers
+
+${s?.summary || '(no summary yet)'}
+`)
+  })
+  api.put('/chats/:id/summary', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    const text = String(req.body?.summary ?? '')
+    if (text.length > MAX_SUMMARY_CHARS) return bad(res, `Keep it under ${MAX_SUMMARY_CHARS} characters`)
+    if (!text.trim()) clearSummary(id)
+    else editSummary(id, text)
+    res.json(summaryOut(id))
+  })
+  api.delete('/chats/:id/summary', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    clearSummary(id)
+    res.json(summaryOut(id))
+  })
+  // rebuild from scratch from the messages older than the context window (one AI call)
+  api.post('/chats/:id/summary/regenerate', async (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    if (!(await gate.acquire())) return bad(res, 'The bot is busy, try again in a minute', 429)
+    try {
+      const r = await summarizeChat(id, { fresh: true })
+      if (!r) return bad(res, 'Nothing to summarize yet: every message still fits in the recent context')
+      logCall({ chatId: id, source: 'web', kind: 'summary', model: r.model, status: 'ok', inputTokens: r.usage.input, outputTokens: r.usage.output })
+      res.json(summaryOut(id))
+    } catch (err) {
+      const e = toAgentError(err)
+      logCall({ chatId: id, source: 'web', kind: 'summary', model: settings.get('GEMINI_MODEL'), status: e.status, error: e.message })
+      bad(res, e.message, 502)
+    } finally {
+      gate.release()
+    }
+  })
+
   // ---------- schedules ----------
   const scheduleInput = (body, existing = {}) => {
     const s = { ...existing, ...body }
@@ -224,6 +308,7 @@ export function createApp() {
     const err = validateCron(s.cron, minIntervalMin())
     if (err) return err
     s.enabled = s.enabled === undefined ? 1 : s.enabled ? 1 : 0
+    s.as_voice = s.as_voice ? 1 : 0
     return s
   }
   api.get('/schedules', (_req, res) => {
@@ -266,7 +351,13 @@ export function createApp() {
     const r = await runAgent({ source: 'web', chatId: chatId || null, prompt: String(prompt).trim(), sendToChat: !!sendToChat, senderName: 'Owner (web)' })
     const url = (f) => `/api/files/${encodeURIComponent(path.basename(f))}`
     const { outputs, ...rest } = r
-    res.json({ ...rest, imageUrl: r.imageFile ? url(r.imageFile) : null, imageUrls: (r.imageFiles || []).map(url) })
+    res.json({
+      ...rest,
+      imageUrl: r.imageFile ? url(r.imageFile) : null,
+      imageUrls: (r.imageFiles || []).map(url),
+      voiceUrls: (r.voiceFiles || []).map(url),
+      stickerUrls: (r.stickerIds || []).map((id) => `/api/stickers/${id}/image`),
+    })
   })
   api.get('/files/:name', (req, res) => {
     const name = path.basename(req.params.name)
@@ -304,6 +395,93 @@ export function createApp() {
     const v = settings.reveal(req.params.key)
     if (v === null) return bad(res, 'Not allowed', 403)
     res.json({ value: v })
+  })
+
+  // ---------- stickers ----------
+  const stickerOut = (s) => ({
+    id: s.id, chat_id: s.chat_id, meaning: s.meaning, emotion: s.emotion, use_when: s.use_when, source: s.source, animated: !!s.animated,
+    seen_count: s.seen_count, sent_count: s.sent_count, last_seen: s.last_seen, last_sent: s.last_sent, contexts: contextsOf(s),
+    url: `/api/stickers/${s.id}/image`,
+  })
+  api.get('/chats/:id/stickers', (req, res) => {
+    const id = idParam(req)
+    if (!getChat(id)) return bad(res, 'Unknown chat', 404)
+    res.json({ max: settings.get('STICKERS_PER_CHAT_MAX'), items: listChatStickers(id).map(stickerOut) })
+  })
+  api.get('/stickers/starter', (_req, res) => res.json({ total: STARTER_PACK.length, items: listStarter().map(stickerOut) }))
+  api.get('/stickers/counts', (_req, res) => res.json(stickerCounts()))
+  // one image call per missing starter sticker; can take a minute
+  api.post('/stickers/starter', async (_req, res) => {
+    if (settings.get('IMAGE_PROVIDER') === 'off') return bad(res, 'Turn on an image provider first (Settings → Images → Provider)')
+    const r = await makeStarterPack()
+    measureData()
+    res.json({ ...r, items: listStarter().map(stickerOut) })
+  })
+  api.get('/stickers/:sid/image', (req, res) => {
+    const s = getSticker(Number(req.params.sid))
+    if (!s?.path || !fs.existsSync(absMedia(s.path))) return bad(res, 'Not found', 404)
+    res.setHeader('content-type', 'image/webp')
+    res.sendFile(absMedia(s.path))
+  })
+  api.delete('/stickers/:sid', (req, res) => {
+    const s = deleteSticker(Number(req.params.sid))
+    if (!s) return bad(res, 'Unknown sticker', 404)
+    removeFile(s.path)
+    measureData()
+    res.json({ ok: true })
+  })
+
+  // ---------- voice notes ----------
+  api.get('/voice/voices', async (_req, res) => {
+    try {
+      res.json({ selected: settings.get('ELEVENLABS_VOICE_ID'), model: settings.get('ELEVENLABS_MODEL'), blocker: voiceBlocker(), voices: await listVoices() })
+    } catch (err) {
+      const e = toAgentError(err)
+      bad(res, e.publicText || e.message, 502)
+    }
+  })
+  // speak a sample (counts toward the daily voice budget); answers with the audio itself
+  api.post('/voice/test', async (req, res) => {
+    const text = String(req.body?.text || 'नमस्ते! मैं AWIC हूँ [excited] aaj kya plan hai?').slice(0, 300)
+    const model = ['eleven_v3', 'eleven_v4', 'eleven_multilingual_v2'].includes(req.body?.model) ? req.body.model : undefined
+    try {
+      const v = await tts(text, { model, voiceId: req.body?.voice_id ? String(req.body.voice_id).slice(0, 64) : undefined })
+      logCall({ source: 'web', kind: 'voice', model: v.model, status: 'ok', outputTokens: v.chars, detail: `test: ${v.text}` })
+      res.setHeader('content-type', v.ptt ? 'audio/ogg' : 'audio/mpeg')
+      res.setHeader('x-voice-seconds', String(v.seconds))
+      res.send(v.buffer)
+    } catch (err) {
+      const e = toAgentError(err)
+      bad(res, e.message, e.status === 'voice_capped' ? 429 : 502)
+    }
+  })
+
+  // ---------- API key pools ----------
+  api.get('/keys', (_req, res) => res.json(keysForUi()))
+  api.post('/keys', (req, res) => {
+    const { provider, secret, label, account_id } = req.body || {}
+    if (!isProvider(provider)) return bad(res, 'Unknown provider')
+    const r = addKey(provider, { secret, label, account_id })
+    if (r.error) return bad(res, r.error)
+    res.json(publicKey(r.key))
+  })
+  api.patch('/keys/:kid', (req, res) => {
+    const { label, enabled, secret, account_id } = req.body || {}
+    const r = updateKey(Number(req.params.kid), { label, enabled, secret, account_id })
+    if (r.error) return bad(res, r.error, r.error.startsWith('Unknown') ? 404 : 400)
+    res.json(publicKey(r.key))
+  })
+  api.post('/keys/:kid/move', (req, res) => {
+    if (!moveKey(Number(req.params.kid), Number(req.body?.dir) < 0 ? -1 : 1)) return bad(res, 'Unknown key', 404)
+    res.json(keysForUi())
+  })
+  api.post('/keys/:kid/test', async (req, res) => {
+    if (!getKey(Number(req.params.kid))) return bad(res, 'Unknown key', 404)
+    res.json(await testKey(Number(req.params.kid)))
+  })
+  api.delete('/keys/:kid', (req, res) => {
+    if (!deleteKey(Number(req.params.kid))) return bad(res, 'Unknown key', 404)
+    res.json({ ok: true })
   })
 
   app.use('/api', api)

@@ -6,5 +6,5 @@ export const log = pino({
   base: undefined,
   timestamp: pino.stdTimeFunctions.isoTime,
   // never let secrets reach the logs, even by accident
-  redact: ['apiKey', '*.apiKey', 'password', '*.password', 'key', '*.GEMINI_API_KEY'],
+  redact: ['apiKey', '*.apiKey', 'password', '*.password', 'key', 'secret', '*.secret', '*.GEMINI_API_KEY'],
 })

@@ -1,6 +1,6 @@
 # AWIC: progress
 
-Last updated: 8 Dec 2026
+Last updated: 20 Dec 2026
 
 ## Where things stand
 
@@ -70,7 +70,52 @@ The single chat → image graph became an orchestrator with tools (see the READM
 
 All `*-oci.sh` scripts accept `AWIC_VM_IP`, and `restore-oci.sh` also accepts `AWIC_BACKUP_URL`, for machines without Terraform state. `deploy-oci.sh` builds on the VM when the local machine has no Docker (`--build-on-vm`); that path has not been tried on the 1 GB VM yet.
 
+### Build set 2: self-learning, stickers, voice, key pools, backups, phone app (Dec 2026)
+
+Every new feature has its own switch under Features, and all start **off** (see the README).
+
+- **Key pools (migration 5, `api_keys`)**: many keys per provider (Gemini, Groq, OpenRouter, ElevenLabs, Cloudflare ×2, Pollinations). A call starts with the key that last worked, moves on for rate limit, quota, auth, timeout or server errors, and stops after one full round. A safety block doesn't move on. Migration 5 moved the old single-key settings into the pools. The `.env` key collections were imported on the VM with `src/tools/importKeys.js`.
+- **Fallback layers**: Gemini → Groq `openai/gpt-oss-120b` → OpenRouter (`nvidia/nemotron-3.5-super-vl:free`). The backups get text only.
+- **Self-learning summary** (`chat_summaries`): older history beyond the recent window is folded into a rolling summary in the background, through the same one-at-a-time gate, logged as `kind:'summary'`.
+- **Media goes through once**: a voice note is heard only as part of a trigger; history keeps `[voice note]` and `[sticker: meaning]`, never bytes.
+- **Stickers** (`stickers`): learned per chat with one vision call each; replies need a fit score of 9 or more, at most one per message, with an hourly cap. A 12-sticker starter pack is generated with the image provider and converted to WebP with `@jsquash/webp` (wasm, loaded explicitly).
+- **Voice notes**: ElevenLabs `opus_48000_64`, sent as a WhatsApp voice note with its own waveform (Baileys' `audio-decode` isn't needed). There's a daily character cap. Rule: a voice-note trigger is always answered with a voice note. Schedules have `as_voice`.
+- **Backups**: `data/stickers` was added to the nightly backup (`cloud-init.sh` and the installed `/usr/local/bin/awic-backup` on the VM; the old copy is at `awic-backup.bak`) and to the restore script.
+- **Web page rebuilt as an app**: tabs Home · Chats · Learned · Try it · Settings; screens push and pop; bottom sheets; large titles. Settings works like a phone's: a category list, each category on its own page with its API keys (`#/settings/text-model`, …). It's one responsive page: a bottom tab bar on phones, a side rail on desktops. Checked by screenshotting every screen in headless Edge at 400 px and 1280 px: no page errors.
+- **Android app** (`android/`): a native WebView shell, built without Gradle (`android/build.sh`: aapt2 → javac → d8 → zipalign → apksigner). It has haptics through `window.AWICNative`, back-button integration (`window.awicBack`), file uploads and downloads. Package `app.awic.remote`, Android 8+, v2/v3 signed.
+  - **v1.2 (20 Dec 2026): its own SSH tunnel.** ConnectBot never sent a packet from the owner's phone, so the app now opens the tunnel itself with JSch 2.28.9, about 250 KB in all. JSch is downloaded at build time and checked against a pinned SHA-256.
+  - **Key:** an ECDSA key made on the phone at first launch.
+  - **Connection:** port 443, pinned to the VM's ECDSA and RSA host key fingerprints from the git-ignored `android/local.env`. The phone's `127.0.0.1:38080` is forwarded to the VM's `localhost:3000`.
+  - **Reconnecting:** after a network change or a drop, plus a 4 s watchdog. The tunnel closes after 5 minutes in the background.
+  - **Connect screen** (`assets/connect.html`, replaces `offline.html`): connecting, allow this phone (Share/Copy key), can't reach, and server changed. Advanced holds the server, ports, key and "forget trusted server". The dashboard has Settings → Phone connection (shown only in the app).
+  - **Checked on the laptop with the same `Tunnel.java` against the VM:** connects in about 0.85 s on 443 and on 22; a wrong pin is refused; an unknown key gives the "allow this phone" message; `/healthz` answers through the tunnel.
+  - **Checked against the SDK:** every Java API JSch and the app call exists at API 26 (compared with `api-versions.xml`). d8 gave no warnings.
+  - **Not yet run on a phone.**
+- **Verified**: 84 tests pass. On the VM, every key was checked with a free call. All work except one Gemini key (403 "Permission denied on the service"). Gemini, Groq and OpenRouter all answered real prompts and called tools.
+
+- **20 Dec 2026, evening (live in the group):**
+  - **Voice notes on.** Voice "Chris", a free default voice that speaks Hindi on eleven_v3.
+    - Free ElevenLabs plans can't use library or "professional" voices through the API, including the Hindi and Gujarati ones.
+    - Limits: 160 characters per note and 1,500 a day. The bot is told to keep voice notes short and rare.
+  - **ElevenLabs keys.** The key test now speaks 2 characters and saves the account's email on the key, so a blocked account shows up by name.
+    - One account was blocked by ElevenLabs ("unusual activity / multiple free accounts"), and both of its keys are off.
+    - One key turned out to be a second key on an account already in the pool, so it adds no characters.
+    - The voice list only needs one key with Voices → Read. It shows only the default voices.
+  - **Stickers.** An explicit ask ("send a sticker", "ek sticker bhej de") always gets one. The model picks it, or the server picks the closest meaning when the model only talks or returns nothing.
+    - Asked-for stickers skip the fit-score bar. "Make a sticker of …" still means image generation.
+    - Unasked stickers stay rare (fit 9+, 2 per chat per hour).
+  - **Cooldown.** A trigger up to 10 s early waits and then runs. A later repeat in the same wait gets a ⏳ reaction instead of silence.
+  - **Voice note then @chaatbot** (within 90 s, same voice note): a bare tag gets no reply. A tag with words gets a text reply after the voice reply, without the cooldown and without hearing the audio again (`src/whatsapp/voiceFollowup.js`).
+  - 88 tests pass.
+
 ## Not verified yet (do these on the new device)
+
+- **Build set 2**:
+  - ElevenLabs end to end (needs a key): the Ogg/Opus output, how it plays in WhatsApp, and `eleven_v3` Hindi quality.
+  - ~~`@jsquash/webp` and the starter pack~~: done on the VM. 12 Cloudflare images became transparent WebP stickers in 82 s.
+  - ~~Features on the live bot~~: done 20 Dec 2026 through Try it with the self-chat as context (nothing posted). The agent was spun up. Summary, sticker learning, sticker replies, Groq and OpenRouter are **on**. With the Gemini keys switched off, Groq answered; with Groq skipped too, OpenRouter answered. Summaries were written for both active chats. Sticker replies are conservative: one was sent on an explicit ask ("shocked"), none on a "😂" or "got the job" message. Voice stays off: there is no ElevenLabs key.
+  - Installing APK v1.2 on the phone, adding its key, and reaching the dashboard over mobile data (SETUP §3.3).
+  - Real stickers sent by friends getting learned in the group.
 
 1. ~~Docker build~~: done on the second laptop (see above). Docker Desktop there first failed to start because VS Code used up the inotify watch limit (65536), so Desktop never created its socket ("CLI context watcher: no space left on device" in `~/.docker/desktop/log/host/com.docker.backend.log`). Fixed by raising `fs.inotify.max_user_watches` to 524288 in `/etc/sysctl.d/60-inotify.conf`. The account is a domain user, so for the native engine use `sudo gpasswd -a <user> docker`, not `usermod`.
 2. ~~Real WhatsApp~~ and 3. ~~real Gemini key~~: done (see above).
@@ -112,8 +157,9 @@ All `*-oci.sh` scripts accept `AWIC_VM_IP`, and `restore-oci.sh` also accepts `A
 
 ## Next steps
 
-1. On the new machine: follow [SETUP.md](SETUP.md) §8.
-2. First deploy from a machine without Docker: check `--build-on-vm` on the 1 GB VM.
-3. LangSmith, photos and group checks from the "Not verified" list.
+1. Install APK v1.2, share its key, and add it to the VM (README → Phone app, SETUP §3.3). The ConnectBot key (`awic-phone`) is still in `authorized_keys`; remove it once the app works.
+2. Watch Health for a few days: summary calls, sticker learning in the group, any fallback answers (🛟).
+3. Add an ElevenLabs key, pick a voice, and test v3/v4/v2 with Settings → Voice notes → Test voice.
+4. LangSmith, photos and group checks from the "Not verified" list.
 
 See [README.md](README.md) for run and deploy instructions, and the spec document for the original plan.

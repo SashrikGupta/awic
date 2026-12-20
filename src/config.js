@@ -3,6 +3,9 @@
 import path from 'node:path'
 
 try { process.loadEnvFile('.env') } catch { /* .env is optional */ }
+// Tracing is switched on the dashboard only: a LANGSMITH_TRACING(_V2)=true left in .env would make
+// LangChain trace every run on its own, to whatever project that .env names.
+for (const k of ['LANGSMITH_TRACING', 'LANGSMITH_TRACING_V2', 'LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2']) delete process.env[k]
 
 process.env.TZ = 'Asia/Kolkata'
 

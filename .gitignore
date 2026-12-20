@@ -19,3 +19,10 @@ awic-restore.tgz
 
 # Claude local settings
 .claude/settings.local.json
+
+# Android app: build output and signing key
+android/build/
+android/.keystore/
+*.apk
+android/libs/
+android/local.env

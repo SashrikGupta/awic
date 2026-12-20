@@ -9,6 +9,7 @@ export class Gate {
     this.active = false
     this.waiters = []
     this.notices = new Set()
+    this.waitingUsers = new Set() // people whose message is waiting out the last seconds of a cooldown
   }
 
   /** One request per user per `sec`. Returns 0 and records the request when allowed, else whole seconds left. */

@@ -103,6 +103,23 @@ export function sendImage(chatId, buffer, caption, quoted = null, mediaPath = nu
   )
 }
 
+/**
+ * A voice note from voice.tts(): { buffer, ptt, mimetype, seconds, waveform, text }. History keeps
+ * "[voice note] <what was said>" so later context knows what the bot said.
+ */
+export function sendVoice(chatId, v, quoted = null) {
+  const text = `${v.ptt ? '[voice note]' : '[audio]'} ${v.text || ''}`.trim()
+  const content = { audio: v.buffer, mimetype: v.mimetype, ptt: !!v.ptt, seconds: v.seconds }
+  if (v.ptt) content.waveform = v.waveform
+  return enqueue(chatId, () => sendRaw(chatId, content, { quoted, text, mediaType: 'audio' }))
+}
+
+/** A WebP sticker; history keeps "[sticker: meaning]". */
+export function sendSticker(chatId, webp, meaning = '', quoted = null, animated = false) {
+  const text = meaning ? `[sticker: ${meaning}]` : '[sticker]'
+  return enqueue(chatId, () => sendRaw(chatId, { sticker: webp, isAnimated: !!animated }, { quoted, text, mediaType: 'sticker' }))
+}
+
 /** Hourglass-style reaction on a trigger message. Never throws. */
 export async function react(chatId, key, emoji = '⏳') {
   try {

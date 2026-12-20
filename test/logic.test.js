@@ -6,6 +6,7 @@ import { buildContext, formatRow } from '../src/agent/prompt.js'
 import { Gate } from '../src/agent/gating.js'
 import { classifyError, toAgentError, withRetry, thinkingFor } from '../src/agent/llm.js'
 import { validateCron } from '../src/cron/scheduler.js'
+import { createVoiceFollowups } from '../src/whatsapp/voiceFollowup.js'
 
 const WORDS = ['@awic bot', '@awicbot', '@awic']
 
@@ -201,4 +202,23 @@ test('cron validation incl. minimum interval', () => {
   assert.match(validateCron('bad', 60), /5-field/)
   assert.match(validateCron('0 0 0 9 * *', 60), /5-field/)
   assert.match(validateCron('99 * * * *', 60), /Invalid/)
+})
+
+test('voice follow-up: a bare tag after a voice note is dropped; tag + words is one text follow-up', () => {
+  let t = 1000
+  const f = createVoiceFollowups({ now: () => t, windowSec: 90 })
+  const k = 'g@g.us|devam'
+  assert.equal(f.classify(k, { prompt: '' }), null) // no voice note yet: handled as usual
+  f.noteVoice(k, 'VOICE1')
+  t += 6
+  assert.equal(f.classify(k, { prompt: '', quotedVoiceId: 'VOICE1' }), 'dismiss') // "@chaatbot" on the same voice note
+  assert.equal(f.classify(k, { prompt: ' 🙏 ' }), 'dismiss') // still only the tag (and an emoji)
+  assert.equal(f.classify('g@g.us|heer', { prompt: '' }), null) // someone else: not affected
+  assert.equal(f.classify(k, { prompt: '', quotedVoiceId: 'OTHER' }), null) // a different voice note: a new request
+  assert.equal(f.classify(k, { prompt: 'x', isVoice: true }), null) // another voice note: a new request
+  assert.equal(f.classify(k, { prompt: 'aur kal ka plan bata' }), 'followup')
+  assert.equal(f.classify(k, { prompt: 'aur ek baat' }), null) // only one follow-up per voice note
+  f.noteVoice(k, 'VOICE2')
+  t += 91
+  assert.equal(f.classify(k, { prompt: '' }), null) // too late: handled as usual
 })

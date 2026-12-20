@@ -6,12 +6,14 @@ import * as settings from '../settings.js'
 import { log } from '../log.js'
 import { getChat, upsertChat, triggerWordsFor, isAgentDown, setAgentDown, agentDownSince } from '../repos/chats.js'
 import { insertMessage, getMessage } from '../repos/messages.js'
-import { downloadPhoto } from '../media/photos.js'
+import { downloadPhoto, downloadVoice, removeFile } from '../media/photos.js'
 import { runAgent } from '../agent/runAgent.js'
+import { onSticker } from '../agent/stickers.js'
 import { extract } from './extract.js'
 import { findTrigger, isStale, isOwner, mentionsBot, stripMentions, parseServerRoom } from './trigger.js'
 import { sentIds, sendText } from './send.js'
 import { wa } from './socket.js'
+import { voiceFollowups } from './voiceFollowup.js'
 import { nowSec, hhmm } from '../util/time.js'
 
 const logger = log.child({ mod: 'handler' })
@@ -114,6 +116,11 @@ async function handleOne(m, upsertType, sock) {
   // 5. never answer ourselves
   if (isBot) return
 
+  // 5a. sticker self-learning (not awaited: the download and the learning call run in the background)
+  if (info.mediaType === 'sticker' && !isStale(info.ts || nowSec(), nowSec(), settings.get('STALE_MESSAGE_SEC'))) {
+    onSticker(m, { ...info, chatId }, chatId, sock).catch((err) => logger.warn({ chatId, err: err.message }, 'sticker learning failed'))
+  }
+
   // 5b. @server_room: the owner's command runs; anyone else's is stored and ignored
   if (control) {
     if (ownerControl) await serverRoom(control, chatId, m)
@@ -127,7 +134,7 @@ async function handleOne(m, upsertType, sock) {
   if (t) prompt = t.prompt
   else if (!info.fromMe && mentionsBot(info.mentioned, wa.selfIds)) prompt = stripMentions(info.text, wa.selfIds)
   else if (settings.get('REPLY_TO_BOT_TRIGGERS') && info.quotedId && (sentIds.has(info.quotedId) || getMessage(chatId, info.quotedId)?.is_bot)) {
-    prompt = info.text
+    prompt = info.isVoice ? '(sent you a voice note: listen to it and answer it)' : info.text
   }
   if (prompt === null) return
 
@@ -143,6 +150,17 @@ async function handleOne(m, upsertType, sock) {
     return
   }
 
+  // a voice note to the bot followed by "@chaatbot" about the same voice note: tag only is dropped,
+  // tag + words is answered in text after the voice reply (no cooldown, the audio is not sent again)
+  const userJid = info.fromMe ? wa.me?.id || 'me' : info.senderAlt || info.senderJid
+  const followKey = `${chatId}|${userJid}`
+  const follow = voiceFollowups.classify(followKey, { isVoice: info.isVoice, quotedVoiceId: info.quotedVoice?.id || null, prompt })
+  if (follow === 'dismiss') {
+    logger.info({ chatId, id: info.id }, 'tag right after a voice note: that voice note is already being answered')
+    return
+  }
+  const followUp = follow === 'followup'
+
   // photo attached to the trigger, or quoted by it
   let imagePath = null
   let imageNote = null
@@ -157,17 +175,44 @@ async function handleOne(m, upsertType, sock) {
     else if (quotedRow?.is_bot) imageNote = 'The attached picture is one you (the bot) made earlier. Pass it to edit_image only if the user asks to change that picture; for a new scene, leave it out.'
   }
 
+  // voice-note rule: a voice note sent in reply to the bot, or quoted by a trigger, is heard once
+  // (the audio goes to Gemini with this call only) and answered with a voice note
+  let audioPath = null
+  let tempAudio = null
+  const forceVoice = !followUp && (info.isVoice || !!info.quotedVoice)
+  if (forceVoice) voiceFollowups.noteVoice(followKey, info.isVoice ? info.id : info.quotedVoice.id)
+  if (forceVoice && info.isVoice) {
+    audioPath = await downloadVoice(m, { chatId, id: info.id, fileLength: info.fileLength }, sock)
+  } else if (forceVoice && info.quotedVoice) {
+    const qv = info.quotedVoice
+    const row = getMessage(chatId, qv.id)
+    if (row?.media_path?.endsWith('.ogg')) audioPath = row.media_path
+    else {
+      const quotedMsg = { key: { remoteJid: chatId, id: qv.id, participant: qv.participant || undefined, fromMe: false }, message: qv.message }
+      audioPath = await downloadVoice(quotedMsg, { chatId, id: qv.id, fileLength: qv.fileLength }, sock, { msgRow: !!row })
+      if (audioPath && !row) tempAudio = audioPath // no row to clean it up with: delete after this run
+    }
+  }
+  if (forceVoice && !audioPath) {
+    imageNote = [imageNote, 'The voice note could not be downloaded (too long or expired): say you could not hear it.'].filter(Boolean).join(' ')
+  }
+
   // 9. dispatch (not awaited: one slow AI call must not hold up the rest of the batch)
   runAgent({
     source: 'whatsapp',
     chatId,
     prompt,
     triggerMsg: m,
-    userJid: info.fromMe ? wa.me?.id || 'me' : info.senderAlt || info.senderJid,
+    userJid,
     senderName: info.senderName,
     quotedText: info.quotedText,
     imagePath,
     imageNote,
     excludeId: info.id,
-  }).catch((err) => logger.error({ err: err.message, chatId }, 'runAgent failed'))
+    audioPath,
+    forceVoice,
+    skipCooldown: followUp,
+  })
+    .catch((err) => logger.error({ err: err.message, chatId }, 'runAgent failed'))
+    .finally(() => tempAudio && removeFile(tempAudio))
 }

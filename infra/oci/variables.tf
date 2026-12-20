@@ -77,8 +77,13 @@ variable "ssh_source_cidr" {
   description = "Only this address range may SSH in: your public IP as x.x.x.x/32 (curl -4 ifconfig.me). Re-apply if it changes."
   validation {
     condition     = can(cidrhost(var.ssh_source_cidr, 0)) && var.ssh_source_cidr != "0.0.0.0/0"
-    error_message = "Give your own IP as x.x.x.x/32, not 0.0.0.0/0."
+    error_message = "Give your own IP as x.x.x.x/32, not 0.0.0.0/0. To open SSH to every address on purpose, set ssh_allow_anywhere = true."
   }
+}
+variable "ssh_allow_anywhere" {
+  type        = bool
+  default     = false
+  description = "Open SSH (port 22) to every address, e.g. for a phone on mobile data. Login stays key-only (password login is off on the VM). When true, ssh_source_cidr is ignored."
 }
 
 # ---------- cost guardrails ----------

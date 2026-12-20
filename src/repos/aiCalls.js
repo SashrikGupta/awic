@@ -23,8 +23,19 @@ export function countOkToday(chatId) {
  */
 export function countUsedToday(chatId) {
   const day = dayKey()
-  if (chatId === undefined) return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND status != 'capped'").get(day).n
-  return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND chat_id IS ? AND status != 'capped'").get(day, chatId).n
+  // voice notes have their own character budget (VOICE_DAILY_CHAR_CAP), so they don't use up replies
+  if (chatId === undefined) return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND status != 'capped' AND kind != 'voice'").get(day).n
+  return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND chat_id IS ? AND status != 'capped' AND kind != 'voice'").get(day, chatId).n
+}
+
+/** Calls of one kind today (IST), failed ones included (they can still cost quota). */
+export function countKindToday(kind) {
+  return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE day = ? AND kind = ? AND status != 'capped'").get(dayKey(), kind).n
+}
+
+/** Characters spoken today (IST) by successful voice notes; stored in output_tokens. */
+export function voiceCharsToday() {
+  return getDb().prepare("SELECT COALESCE(SUM(output_tokens), 0) n FROM ai_calls WHERE day = ? AND kind = 'voice' AND status = 'ok'").get(dayKey()).n
 }
 
 /**
@@ -34,6 +45,11 @@ export function countUsedToday(chatId) {
 export function countImagesTodayUtc(now = Date.now(), kind = 'image') {
   const since = Math.floor(now / 86400_000) * 86400
   return getDb().prepare("SELECT COUNT(*) n FROM ai_calls WHERE ts >= ? AND kind = ? AND status != 'capped'").get(since, kind).n
+}
+
+/** Today's (IST) successful calls by kind: { text: 12, image: 2, voice: 1, ... }. */
+export function todayByKind() {
+  return Object.fromEntries(getDb().prepare("SELECT kind, COUNT(*) n FROM ai_calls WHERE day = ? AND status = 'ok' GROUP BY kind").all(dayKey()).map((r) => [r.kind, r.n]))
 }
 
 export function todayByStatus() {
